@@ -7,6 +7,7 @@ use App\Models\Donation;
 use App\Models\Subscription;
 use App\Services\CampaignProgressService;
 use App\Services\MidtransPaymentService;
+use App\Services\SubscriptionManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -34,7 +35,8 @@ class MidtransRecurringWebhookController extends Controller
     public function handle(
         Request $request,
         CampaignProgressService $progressService,
-        MidtransPaymentService $midtransService
+        MidtransPaymentService $midtransService,
+        SubscriptionManagementService $managementService
     ): \Illuminate\Http\JsonResponse {
         $payload = $request->all();
 
@@ -409,166 +411,237 @@ class MidtransRecurringWebhookController extends Controller
             return response()->json(['message' => 'OK'], 200);
         }
 
-        // 8c. E4 Sandbox Preflight + TZ0.1: Buktikan Kepemilikan Transaksi terhadap Subscription (Linkage Verification)
-        // Memverifikasi identitas subscription provider serta keterkaitan ke transaksi otoritatif yang sama.
+        // 8c. E4 Sandbox Preflight + TZ0.1 + E5.6-D Option 1 + E5.6-E.1:
+        // Bangun kepemilikan guard sebelum Get Subscription secara terisolasi agar kegagalan guard opsional
+        // tidak mengganggu verifikasi finansial wajib.
+        $guardAcquired = false;
+        $guardOwner = null;
+        $guardedSnapshot = $subscription;
+        $guardAcquisitionFailed = false;
+
         try {
-            $remoteSub = $midtransService->getSubscription($subscriptionId);
+            $lifecycleGuard = $managementService->acquireLifecycleGuardForWebhook($subscription);
+            $guardAcquired = (bool) ($lifecycleGuard['acquired'] ?? false);
+            $guardOwner = is_string($lifecycleGuard['owner'] ?? null) ? $lifecycleGuard['owner'] : null;
+            $guardedSnapshot = $lifecycleGuard['snapshot'] ?? $subscription;
         } catch (\Throwable $e) {
-            Log::error('Midtrans recurring webhook: Get Subscription API gagal saat verifikasi kepemilikan', [
-                'subscription_id' => $subscriptionId,
-                'charge_order_id' => $chargeOrderId,
-                'error'           => $e->getMessage(),
-            ]);
-            // FAIL CLOSED: Jangan abaikan kegagalan Get Subscription API!
-            return response()->json(['message' => 'Provider verification failed'], 403);
-        }
+            $guardAcquired = false;
+            $guardOwner = null;
+            $guardedSnapshot = $subscription;
+            $guardAcquisitionFailed = true;
 
-        $remoteSubId = is_string($remoteSub['id'] ?? null) ? trim($remoteSub['id']) : null;
-        if ($remoteSubId !== $subscription->subscription_id) {
-            Log::warning('Midtrans recurring webhook: ID Subscription provider tidak cocok', [
-                'subscription_id' => $subscriptionId,
-                'charge_order_id' => $authoritativeOrderId,
-            ]);
-            return response()->json(['message' => 'Provider verification failed'], 403);
-        }
-
-        $isOwnershipProven = $this->isAuthoritativeTransactionLinkedToSubscription(
-            $remoteSub,
-            $authoritativeOrderId,
-            $authoritativeTxId
-        );
-
-        // FAIL CLOSED jika kepemilikan transaksi terhadap subscription tidak dapat dibuktikan
-        if (!$isOwnershipProven) {
-            Log::warning('Midtrans recurring webhook: Bukti linkage transaksi terhadap subscription tidak ditemukan di provider', [
-                'subscription_id' => $subscriptionId,
-                'charge_order_id' => $authoritativeOrderId,
-            ]);
-            return response()->json(['message' => 'Transaction ID not linked to subscription'], 403);
-        }
-
-        // 9. Idempotency check awal sebelum transaksi (mendukung representasi order_id maupun transaction_id)
-        $lookupOrderIds = array_values(array_unique(array_filter(
-            [$authoritativeOrderId, $authoritativeTxId, $chargeOrderId],
-            static fn ($v) => is_string($v) && trim($v) !== ''
-        )));
-
-        $existingOtherDonation = Donation::whereIn('order_id', $lookupOrderIds)
-            ->where(function ($q) use ($subscription) {
-                $q->whereNull('subscription_id')
-                  ->orWhere('subscription_id', '!=', $subscription->subscription_id);
-            })
-            ->first();
-        if ($existingOtherDonation) {
-            Log::error('Midtrans recurring webhook: order_id konflik dengan donasi non-langganan', [
-                'charge_order_id' => $authoritativeOrderId,
-            ]);
-            return response()->json(['message' => 'Order ID conflict'], 409);
-        }
-
-        $existingDonation = Donation::whereIn('order_id', $lookupOrderIds)
-            ->where('subscription_id', $subscription->subscription_id)
-            ->where('status', 'terverifikasi')
-            ->first();
-        if ($existingDonation) {
-            Log::info('Midtrans recurring webhook: siklus sudah terverifikasi sebelumnya (idempotent)', [
-                'charge_order_id' => $authoritativeOrderId,
-            ]);
-            return response()->json(['message' => 'OK'], 200);
-        }
-
-        // 10. Catat donasi siklus baru secara atomik dengan row lock untuk mencegah concurrent race condition
-        try {
-            DB::transaction(function () use (
-                $subscription, $authoritativeOrderId, $lookupOrderIds, $grossAmount,
-                $transactionStatus, $fraudStatus,
-                $progressService, $midtransService
-            ) {
-                $lockedSub = Subscription::whereKey($subscription->id)
-                    ->lockForUpdate()
-                    ->first();
-                $validatedNominal = $lockedSub
-                    ? $midtransService->normalizeStrictWholeIdrAmount($lockedSub->nominal)
-                    : null;
-                if ($validatedNominal === null || !$midtransService->isExactAmountMatch($grossAmount, $lockedSub->nominal)) {
-                    throw new \InvalidArgumentException('Subscription nominal invalid or mismatched.');
-                }
-
-                // Cek konflik dengan donasi campaign / user lain di seluruh representasi ID transaksi
-                $isUsedByOther = Donation::whereIn('order_id', $lookupOrderIds)
-                    ->where(function ($q) use ($subscription) {
-                        $q->whereNull('subscription_id')
-                          ->orWhere('subscription_id', '!=', $subscription->subscription_id);
-                    })
-                    ->lockForUpdate()
-                    ->exists();
-
-                if ($isUsedByOther) {
-                    throw new \DomainException("Order ID conflict: used by another donation.");
-                }
-
-                // Lock dan periksa kembali donasi siklus yang sudah ada (mencegah duplikasi lintas order_id / transaction_id)
-                $lockedExisting = Donation::whereIn('order_id', $lookupOrderIds)
-                    ->where('subscription_id', $subscription->subscription_id)
-                    ->lockForUpdate()
-                    ->first();
-
-                if ($lockedExisting && $lockedExisting->status === 'terverifikasi') {
-                    return; // Sudah diproses oleh request paralel / representasi ID lain
-                }
-
-                $donation = Donation::create([
-                    'campaign_id'                => $subscription->campaign_id,
-                    'user_id'                    => $subscription->user_id,
-                    'jenis'                      => 'uang',
-                    'is_anonim'                  => $subscription->is_anonim,
-                    'nominal'                    => $validatedNominal,
-                    'is_recurring'               => true,
-                    'frequency'                  => $subscription->frequency,
-                    'order_id'                   => $authoritativeOrderId,
-                    'subscription_id'            => $subscription->subscription_id,
-                    'status'                     => 'terverifikasi',
-                    'payment_status_detail'      => 'settled',
-                    'webhook_processed_at'       => now(),
-                    'webhook_transaction_status' => $transactionStatus,
-                    'webhook_fraud_status'       => $fraudStatus ?? 'accept',
-                    'idempotency_key'            => Str::uuid()->toString(),
-                    'tanggal_diterima'           => now(),
-                ]);
-
-                // Perbarui progress Campaign (terkumpul_nominal)
-                $campaign = Campaign::find($subscription->campaign_id);
-                if ($campaign) {
-                    $progressService->recalculate($campaign);
-                }
-
-                Log::info('Midtrans recurring webhook: siklus berhasil dicatat', [
-                    'charge_order_id' => $authoritativeOrderId,
-                    'donation_id'     => $donation->id,
-                    'subscription_id' => $subscription->subscription_id,
-                    'nominal'         => $donation->nominal,
-                ]);
-            });
-        } catch (\InvalidArgumentException $e) {
-            Log::error('Midtrans recurring webhook: nominal subscription tidak valid saat persistensi', [
-                'charge_order_id' => $chargeOrderId,
+            Log::warning('Midtrans recurring webhook: akuisisi guard lifecycle opsional gagal; melanjutkan verifikasi finansial wajib', [
                 'subscription_id' => $subscription->subscription_id,
+                'charge_order_id' => $authoritativeOrderId,
+                'error_class'     => get_class($e),
+                'reason'          => 'guard_acquisition_failed',
             ]);
-            return response()->json(['message' => 'Amount mismatch'], 422);
-        } catch (\DomainException $e) {
-            Log::warning('Midtrans recurring webhook: ' . $e->getMessage(), [
-                'charge_order_id' => $chargeOrderId,
-            ]);
-            return response()->json(['message' => $e->getMessage()], 409);
-        } catch (\Throwable $e) {
-            Log::error('Midtrans recurring webhook: gagal mencatat donasi siklus', [
-                'charge_order_id' => $chargeOrderId,
-                'error'           => $e->getMessage(),
-            ]);
-            return response()->json(['message' => 'Internal error'], 500);
         }
 
-        return response()->json(['message' => 'OK'], 200);
+        try {
+            try {
+                $remoteSub = $midtransService->getSubscription($subscriptionId);
+            } catch (\Throwable $e) {
+                Log::error('Midtrans recurring webhook: Get Subscription API gagal saat verifikasi kepemilikan', [
+                    'subscription_id' => $subscriptionId,
+                    'charge_order_id' => $chargeOrderId,
+                    'error'           => $e->getMessage(),
+                ]);
+                // FAIL CLOSED: Jangan abaikan kegagalan Get Subscription API!
+                return response()->json(['message' => 'Provider verification failed'], 403);
+            }
+
+            $remoteSubId = is_string($remoteSub['id'] ?? null) ? trim($remoteSub['id']) : null;
+            if ($remoteSubId !== $subscription->subscription_id) {
+                Log::warning('Midtrans recurring webhook: ID Subscription provider tidak cocok', [
+                    'subscription_id' => $subscriptionId,
+                    'charge_order_id' => $authoritativeOrderId,
+                ]);
+                return response()->json(['message' => 'Provider verification failed'], 403);
+            }
+
+            $isOwnershipProven = $this->isAuthoritativeTransactionLinkedToSubscription(
+                $remoteSub,
+                $authoritativeOrderId,
+                $authoritativeTxId
+            );
+
+            // FAIL CLOSED jika kepemilikan transaksi terhadap subscription tidak dapat dibuktikan
+            if (!$isOwnershipProven) {
+                Log::warning('Midtrans recurring webhook: Bukti linkage transaksi terhadap subscription tidak ditemukan di provider', [
+                    'subscription_id' => $subscriptionId,
+                    'charge_order_id' => $authoritativeOrderId,
+                ]);
+                return response()->json(['message' => 'Transaction ID not linked to subscription'], 403);
+            }
+
+            // 9. Idempotency check awal sebelum transaksi (mendukung representasi order_id maupun transaction_id)
+            $lookupOrderIds = array_values(array_unique(array_filter(
+                [$authoritativeOrderId, $authoritativeTxId, $chargeOrderId],
+                static fn ($v) => is_string($v) && trim($v) !== ''
+            )));
+
+            $existingOtherDonation = Donation::whereIn('order_id', $lookupOrderIds)
+                ->where(function ($q) use ($subscription) {
+                    $q->whereNull('subscription_id')
+                      ->orWhere('subscription_id', '!=', $subscription->subscription_id);
+                })
+                ->first();
+            if ($existingOtherDonation) {
+                Log::error('Midtrans recurring webhook: order_id konflik dengan donasi non-langganan', [
+                    'charge_order_id' => $authoritativeOrderId,
+                ]);
+                return response()->json(['message' => 'Order ID conflict'], 409);
+            }
+
+            $existingDonation = Donation::whereIn('order_id', $lookupOrderIds)
+                ->where('subscription_id', $subscription->subscription_id)
+                ->where('status', 'terverifikasi')
+                ->first();
+            if ($existingDonation) {
+                Log::info('Midtrans recurring webhook: siklus sudah terverifikasi sebelumnya (idempotent)', [
+                    'charge_order_id' => $authoritativeOrderId,
+                ]);
+                return response()->json(['message' => 'OK'], 200);
+            }
+
+            // 10. Catat donasi siklus baru secara atomik dengan row lock untuk mencegah concurrent race condition
+            $createdDonationId = null;
+            try {
+                DB::transaction(function () use (
+                    $subscription, $authoritativeOrderId, $lookupOrderIds, $grossAmount,
+                    $transactionStatus, $fraudStatus,
+                    $progressService, $midtransService, &$createdDonationId
+                ) {
+                    $lockedSub = Subscription::whereKey($subscription->id)
+                        ->lockForUpdate()
+                        ->first();
+                    $validatedNominal = $lockedSub
+                        ? $midtransService->normalizeStrictWholeIdrAmount($lockedSub->nominal)
+                        : null;
+                    if ($validatedNominal === null || !$midtransService->isExactAmountMatch($grossAmount, $lockedSub->nominal)) {
+                        throw new \InvalidArgumentException('Subscription nominal invalid or mismatched.');
+                    }
+
+                    // Cek konflik dengan donasi campaign / user lain di seluruh representasi ID transaksi
+                    $isUsedByOther = Donation::whereIn('order_id', $lookupOrderIds)
+                        ->where(function ($q) use ($subscription) {
+                            $q->whereNull('subscription_id')
+                              ->orWhere('subscription_id', '!=', $subscription->subscription_id);
+                        })
+                        ->lockForUpdate()
+                        ->exists();
+
+                    if ($isUsedByOther) {
+                        throw new \DomainException("Order ID conflict: used by another donation.");
+                    }
+
+                    // Lock dan periksa kembali donasi siklus yang sudah ada (mencegah duplikasi lintas order_id / transaction_id)
+                    $lockedExisting = Donation::whereIn('order_id', $lookupOrderIds)
+                        ->where('subscription_id', $subscription->subscription_id)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($lockedExisting && $lockedExisting->status === 'terverifikasi') {
+                        return; // Sudah diproses oleh request paralel / representasi ID lain
+                    }
+
+                    $donation = Donation::create([
+                        'campaign_id'                => $subscription->campaign_id,
+                        'user_id'                    => $subscription->user_id,
+                        'jenis'                      => 'uang',
+                        'is_anonim'                  => $subscription->is_anonim,
+                        'nominal'                    => $validatedNominal,
+                        'is_recurring'               => true,
+                        'frequency'                  => $subscription->frequency,
+                        'order_id'                   => $authoritativeOrderId,
+                        'subscription_id'            => $subscription->subscription_id,
+                        'status'                     => 'terverifikasi',
+                        'payment_status_detail'      => 'settled',
+                        'webhook_processed_at'       => now(),
+                        'webhook_transaction_status' => $transactionStatus,
+                        'webhook_fraud_status'       => $fraudStatus ?? 'accept',
+                        'idempotency_key'            => Str::uuid()->toString(),
+                        'tanggal_diterima'           => now(),
+                    ]);
+
+                    // Perbarui progress Campaign (terkumpul_nominal)
+                    $campaign = Campaign::find($subscription->campaign_id);
+                    if ($campaign) {
+                        $progressService->recalculate($campaign);
+                    }
+
+                    $createdDonationId = (int) $donation->id;
+
+                    Log::info('Midtrans recurring webhook: siklus berhasil dicatat', [
+                        'charge_order_id' => $authoritativeOrderId,
+                        'donation_id'     => $donation->id,
+                        'subscription_id' => $subscription->subscription_id,
+                        'nominal'         => $donation->nominal,
+                    ]);
+                });
+            } catch (\InvalidArgumentException $e) {
+                Log::error('Midtrans recurring webhook: nominal subscription tidak valid saat persistensi', [
+                    'charge_order_id' => $chargeOrderId,
+                    'subscription_id' => $subscription->subscription_id,
+                ]);
+                return response()->json(['message' => 'Amount mismatch'], 422);
+            } catch (\DomainException $e) {
+                Log::warning('Midtrans recurring webhook: ' . $e->getMessage(), [
+                    'charge_order_id' => $chargeOrderId,
+                ]);
+                return response()->json(['message' => $e->getMessage()], 409);
+            } catch (\Throwable $e) {
+                Log::error('Midtrans recurring webhook: gagal mencatat donasi siklus', [
+                    'charge_order_id' => $chargeOrderId,
+                    'error'           => $e->getMessage(),
+                ]);
+                return response()->json(['message' => 'Internal error'], 500);
+            }
+
+            // E5.6-D + E5.6-E.1: Sinkronisasi lifecycle dan jadwal pasca-pembayaran di luar transaksi finansial dengan guard kepemilikan
+            if ($createdDonationId !== null) {
+                if (!$guardAcquired || !is_string($guardOwner)) {
+                    Log::info('Midtrans recurring webhook: sinkronisasi lifecycle dilewati dengan aman tanpa guard tervalidasi', [
+                        'subscription_id' => $subscription->subscription_id,
+                        'donation_id'     => $createdDonationId,
+                        'reason'          => $guardAcquisitionFailed ? 'guard_acquisition_failed' : 'guard_occupied',
+                    ]);
+                } else {
+                    try {
+                        $managementService->synchronizeWithGuardedProviderResponse(
+                            $guardedSnapshot,
+                            $guardOwner,
+                            $remoteSub,
+                            $authoritativeOrderId,
+                            $authoritativeTxId,
+                            $createdDonationId
+                        );
+                    } catch (\Throwable $e) {
+                        Log::warning('Midtrans recurring webhook: sinkronisasi lifecycle pasca-charge dilewati dengan aman', [
+                            'subscription_id' => $subscription->subscription_id,
+                            'donation_id'     => $createdDonationId,
+                            'error_class'     => get_class($e),
+                        ]);
+                    }
+                }
+            }
+
+            return response()->json(['message' => 'OK'], 200);
+        } finally {
+            if ($guardAcquired && is_string($guardOwner)) {
+                try {
+                    $managementService->releaseLifecycleGuardForWebhook($subscription, $guardOwner);
+                } catch (\Throwable $e) {
+                    Log::warning('Midtrans recurring webhook: pelepasan guard lifecycle opsional gagal setelah pemrosesan transaksi', [
+                        'subscription_id' => $subscription->subscription_id,
+                        'charge_order_id' => $authoritativeOrderId,
+                        'error_class'     => get_class($e),
+                        'reason'          => 'guard_release_failed',
+                    ]);
+                }
+            }
+        }
     }
 
     /**

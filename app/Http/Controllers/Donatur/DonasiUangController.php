@@ -10,6 +10,7 @@ use App\Services\MidtransApiException;
 use App\Services\MidtransConfigurationException;
 use App\Services\MidtransConnectionException;
 use App\Services\MidtransPaymentService;
+use App\Services\RetiredSandboxCheckoutGuard;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -24,16 +25,38 @@ class DonasiUangController extends Controller
      * @param Campaign $campaign
      * @return \Illuminate\View\View
      */
-    public function index(Campaign $campaign)
+    public function index(Request $request, Campaign $campaign, RetiredSandboxCheckoutGuard $retiredGuard)
     {
         abort_unless(
             $campaign->status === 'aktif' && in_array($campaign->tipe_bantuan, ['uang', 'keduanya']),
             404
         );
 
-        $idempotencyKey = Str::uuid()->toString();
+        if ($retiredGuard->hasRetiredQueryIntent($request)) {
+            $message = $retiredGuard->blockedViewMessage();
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'blocked' => true,
+                    'reason' => RetiredSandboxCheckoutGuard::RETIRED_REASON,
+                    'message' => $message,
+                ], 410);
+            }
 
-        return view('donatur.donasi-uang', compact('campaign', 'idempotencyKey'));
+            return response()->view('donatur.donasi-uang', [
+                'campaign' => $campaign,
+                'idempotencyKey' => null,
+                'e56RetiredError' => [
+                    'reason' => RetiredSandboxCheckoutGuard::RETIRED_REASON,
+                    'message' => $message,
+                ],
+            ], 410);
+        }
+
+        $idempotencyKey = Str::uuid()->toString();
+        $e56RetiredError = null;
+
+        return view('donatur.donasi-uang', compact('campaign', 'idempotencyKey', 'e56RetiredError'));
     }
 
     /**
@@ -56,6 +79,17 @@ class DonasiUangController extends Controller
         $user = getAuthUser();
         $this->authorize('create', Donation::class);
         abort_unless($user && $user->role === 'donatur', 403);
+
+        // Blokir permanen seluruh submit checkout yang membawa identitas/persetujuan pengujian Sandbox E5.6 yang telah dipensiunkan
+        $retiredGuard = app(RetiredSandboxCheckoutGuard::class);
+        if ($retiredGuard->hasRetiredCheckoutSubmission($request)) {
+            return $this->respondError(
+                $request,
+                $retiredGuard->blockedPostMessage(),
+                410,
+                'e56_sandbox_override'
+            );
+        }
 
         // 3. Batas nominal (konfigurasi sementara: min Rp1.000, max Rp100.000.000)
         $minNominal = config('services.midtrans.min_amount', 1000);
@@ -87,6 +121,14 @@ class DonasiUangController extends Controller
                 );
             }
 
+            $paymentType = $request->input('payment_type', 'credit_card');
+            $idempotencyKey = is_string($validated['idempotency_key'] ?? null)
+                ? trim($validated['idempotency_key'])
+                : null;
+            if ($idempotencyKey === '') {
+                $idempotencyKey = null;
+            }
+
             // 4a. Persetujuan Donatur wajib diberikan secara eksplisit
             $consent = $request->input('recurring_consent');
             if (empty($consent) || !in_array($consent, ['accepted', '1', 'true', true], true)) {
@@ -98,7 +140,6 @@ class DonasiUangController extends Controller
                 );
             }
 
-            $paymentType = $request->input('payment_type', 'credit_card');
             if (!$midtransService->isPaymentTypeSupportedForRecurring($paymentType)) {
                 return $this->respondError(
                     $request,
@@ -127,8 +168,6 @@ class DonasiUangController extends Controller
                     'midtrans'
                 );
             }
-
-            $idempotencyKey = $validated['idempotency_key'] ?? null;
 
             // Idempotency check untuk subscription yang sudah aktif
             if ($idempotencyKey) {

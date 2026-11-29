@@ -496,6 +496,23 @@ class SubscriptionScheduleService
             ];
         }
 
+        if ($mgmtState === 'completed') {
+            return [
+                'next_execution_at' => null,
+                'schedule' => [
+                    'status' => 'completed_no_upcoming_charge',
+                    'next_execution_at_utc' => null,
+                    'display_timezone' => self::DISPLAY_TIMEZONE,
+                    'is_upcoming_billing_guaranteed' => false,
+                    'freshness' => 'completed',
+                    'is_past' => false,
+                    'is_displayable_upcoming' => false,
+                    'display_wib' => null,
+                    'last_synced_at' => $lastSyncedAt,
+                ],
+            ];
+        }
+
         $canonicalParsed = ['valid' => false, 'utc' => null, 'status' => 'unverified', 'reason' => null];
         if ($source === 'provider_confirmed') {
             $canonicalParsed = $this->parseProviderTimestamp($scheduleMeta['next_execution_utc'] ?? null);

@@ -63,6 +63,24 @@ try {
         exit(0);
     }
 
+    if ($scenario === 'checkout-e56-retired') {
+        $campaign = (new Campaign())->forceFill([
+            'id' => 1,
+            'judul' => 'Campaign E5.6 Browser Dipensiunkan',
+            'slug' => 'campaign-checkout-e56-retired',
+            'tipe_bantuan' => 'uang',
+            'status' => 'aktif',
+        ]);
+        $idempotencyKey = null;
+        $e56RetiredError = [
+            'reason' => \App\Services\RetiredSandboxCheckoutGuard::RETIRED_REASON,
+            'message' => app(\App\Services\RetiredSandboxCheckoutGuard::class)->blockedViewMessage(),
+        ];
+
+        echo view('donatur.donasi-uang', compact('campaign', 'idempotencyKey', 'e56RetiredError'))->render();
+        exit(0);
+    }
+
     $scheduleService = app(SubscriptionScheduleService::class);
 
     $makeItem = function (
@@ -157,6 +175,61 @@ try {
                 ],
             ]),
             $makeItem(904, 'Campaign Pemulihan Bencana', 75000, 'bulanan', 'active', 'reconciliation', null, []),
+        ];
+    } elseif ($scenario === 'settings-e56-lifecycle') {
+        $subscriptionItems = [
+            $makeItem(901, 'Campaign Selesai Alami', 10000, 'mingguan', 'inactive', 'completed', null, [
+                'schedule' => [
+                    'next_execution_source' => 'provider_confirmed',
+                    'next_execution_utc' => '2026-11-29T08:55:51Z',
+                    'freshness' => 'fresh',
+                ],
+                'lifecycle' => [
+                    'classification' => 'completed',
+                    'reason' => 'verified_finite_schedule_completed',
+                    'provider_status' => 'inactive',
+                    'provider_reported_next_execution_utc' => '2026-12-06T08:55:51Z',
+                ],
+            ]),
+            $makeItem(902, 'Campaign Jadwal Terkonfirmasi Baru', 50000, 'bulanan', 'active', 'active', '2026-12-26 06:00:00', [
+                'schedule' => [
+                    'next_execution_source' => 'provider_confirmed',
+                    'next_execution_utc' => '2026-12-26T06:00:00Z',
+                    'freshness' => 'fresh',
+                ],
+            ]),
+            $makeItem(903, 'Campaign Jadwal Lampau Menunggu Verifikasi', 10000, 'mingguan', 'active', null, '2026-11-26 03:00:00', [
+                'schedule' => [
+                    'next_execution_source' => 'provider_confirmed',
+                    'next_execution_utc' => '2026-11-26T03:00:00Z',
+                    'freshness' => 'fresh',
+                ],
+            ]),
+            $makeItem(904, 'Campaign Jadwal Stale Terjaga', 30000, 'bulanan', 'active', 'active', '2026-12-28 06:00:00', [
+                'schedule' => [
+                    'next_execution_source' => 'provider_confirmed',
+                    'next_execution_utc' => '2026-12-28T06:00:00Z',
+                    'freshness' => 'stale_preserved',
+                ],
+            ]),
+            $makeItem(905, 'Campaign Dijeda Historis', 25000, 'mingguan', 'inactive', 'paused', '2026-12-03 06:00:00', [
+                'schedule' => [
+                    'next_execution_source' => 'provider_confirmed',
+                    'next_execution_utc' => '2026-12-03T06:00:00Z',
+                    'freshness' => 'fresh',
+                ],
+            ]),
+            $makeItem(906, 'Campaign Dibatalkan Historis', 15000, 'mingguan', 'inactive', 'cancelled', '2026-12-02 22:24:35', [
+                'cancellation' => [
+                    'provider_confirmed' => true,
+                    'provider_status' => 'inactive',
+                    'confirmed_at' => '2026-11-25T16:39:06+00:00',
+                ],
+            ]),
+            $makeItem(907, 'Campaign Status Ambigu', 40000, 'bulanan', 'active', 'reconciliation', null, []),
+            $makeItem(908, 'Campaign Jadwal Menunggu Verifikasi', 60000, 'bulanan', 'active', 'active', null, [
+                'schedule' => ['next_execution_source' => 'awaiting_verification'],
+            ]),
         ];
     } else {
         $subscriptionItems = [

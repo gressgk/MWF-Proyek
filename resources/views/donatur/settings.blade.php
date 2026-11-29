@@ -126,6 +126,11 @@
                                 $badgeClass = 'wc-badge wc-badge-cancelled';
                                 $actions = [];
                                 $scheduleText = 'Tidak ada penagihan otomatis berikutnya.';
+                            } elseif ($mgmtState === 'completed') {
+                                $uiLabel = 'Selesai';
+                                $badgeClass = 'wc-badge wc-badge-completed';
+                                $actions = [];
+                                $scheduleText = 'Tidak ada penagihan otomatis berikutnya.';
                             } elseif ($mgmtState === 'reconciliation') {
                                 $uiLabel = 'Menunggu Verifikasi';
                                 $badgeClass = 'wc-badge wc-badge-biasa';
@@ -139,7 +144,9 @@
                             } elseif ($localStatus === 'active' && in_array($mgmtState, [null, 'active'], true)) {
                                 $uiLabel = 'Aktif';
                                 $badgeClass = 'wc-badge wc-badge-terjadwal';
-                                $actions = ['pause', 'cancel'];
+                                $actions = in_array($schedStatus, ['past_awaiting_refresh', 'stale_preserved', 'awaiting_verification'], true)
+                                    ? ['reconcile', 'pause', 'cancel']
+                                    : ['pause', 'cancel'];
                                 if ($schedStatus === 'confirmed' && !empty($sched['is_displayable_upcoming']) && !empty($sched['display_wib'])) {
                                     $scheduleText = 'Jadwal terakhir tercatat: ' . $sched['display_wib'];
                                 } elseif ($schedStatus === 'historical_unverified') {
