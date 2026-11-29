@@ -62,7 +62,7 @@ class SubscriptionManagementService
                 }
 
                 $providerStatus = $verified['normalized_status'];
-                return $this->evaluateNonPendingStateConsistency($snapshot, $providerStatus);
+                return $this->reconcileNonPendingLifecycle($snapshot, $guardOwner, $remote, $providerStatus);
             }
 
             try {
@@ -163,6 +163,144 @@ class SubscriptionManagementService
         }
     }
 
+    /**
+     * Mengakuisisi guard operasi manajemen untuk pemrosesan webhook siklus berulang (Pendekatan 1:
+     * kepemilikan guard dibangun sebelum Get Subscription dan divalidasi ulang saat persistensi).
+     *
+     * @return array{acquired: bool, owner: string, snapshot: ?Subscription}
+     */
+    public function acquireLifecycleGuardForWebhook(Subscription $subscription): array
+    {
+        return $this->acquireGuard($subscription);
+    }
+
+    /**
+     * Melepas guard operasi webhook hanya jika masih dimiliki oleh token pemilik yang sah.
+     */
+    public function releaseLifecycleGuardForWebhook(Subscription $subscription, string $guardOwner): void
+    {
+        $this->releaseGuard($subscription, $guardOwner);
+    }
+
+    /**
+     * Menyinkronkan lifecycle pasca-charge menggunakan respons Get Subscription otoritatif yang
+     * telah diperoleh di bawah kepemilikan guard yang sudah dibangun sebelumnya (single GET).
+     */
+    public function synchronizeWithGuardedProviderResponse(
+        Subscription $subscription,
+        string $guardOwner,
+        array $remote,
+        string $authoritativeOrderId,
+        ?string $authoritativeTxId = null,
+        ?int $localDonationId = null
+    ): array {
+        try {
+            $snapshot = $this->verifyGuardOwnershipAndSnapshot($subscription, $guardOwner);
+            if (!$snapshot) {
+                Log::info('Subscription post-charge lifecycle synchronization skipped after guard ownership loss', [
+                    'subscription_id' => $subscription->subscription_id,
+                    'donation_id' => $localDonationId,
+                    'reason' => 'guard_ownership_lost',
+                ]);
+
+                return ['synchronized' => false, 'deferred' => true, 'reason' => 'guard_ownership_lost'];
+            }
+
+            $localStatus = strtolower(trim((string) $snapshot->status));
+            if ($localStatus !== 'active' || !in_array($snapshot->management_state, [null, 'active'], true)) {
+                return ['synchronized' => false, 'deferred' => false, 'reason' => 'protected_local_state'];
+            }
+
+            return $this->applyGuardedProviderLifecycleSync(
+                $snapshot,
+                $guardOwner,
+                $remote,
+                $authoritativeOrderId,
+                $authoritativeTxId,
+                $localDonationId
+            );
+        } catch (\Throwable $e) {
+            Log::warning('Subscription post-charge lifecycle synchronization aborted safely', [
+                'subscription_id' => $subscription->subscription_id,
+                'donation_id' => $localDonationId,
+                'error_class' => get_class($e),
+            ]);
+
+            return ['synchronized' => false, 'deferred' => true, 'reason' => 'unexpected_error'];
+        }
+    }
+
+    protected function applyGuardedProviderLifecycleSync(
+        Subscription $snapshot,
+        string $guardOwner,
+        array $remote,
+        string $authoritativeOrderId,
+        ?string $authoritativeTxId,
+        ?int $localDonationId
+    ): array {
+        $verified = $this->verifyProviderSubscription($snapshot, $remote);
+        if (!$verified['valid']) {
+            Log::info('Subscription post-charge lifecycle synchronization skipped due to unverified provider contract', [
+                'subscription_id' => $snapshot->subscription_id,
+                'donation_id' => $localDonationId,
+                'reason' => 'provider_contract_unverified',
+            ]);
+
+            return ['synchronized' => false, 'deferred' => false, 'reason' => 'provider_contract_unverified'];
+        }
+
+        $providerStatus = $verified['normalized_status'];
+
+        if ($providerStatus === 'active') {
+            $sync = $this->applyVerifiedActiveScheduleRefresh($snapshot, $guardOwner, $remote);
+            return [
+                'synchronized' => $sync['outcome'] === 'updated',
+                'deferred' => in_array($sync['outcome'], ['guard_lost', 'state_conflict'], true),
+                'reason' => $sync['schedule_outcome'] ?? $sync['outcome'],
+            ];
+        }
+
+        if ($providerStatus === 'inactive') {
+            $contract = $this->lifecycleService()->evaluateFiniteCompletionContract($snapshot, $remote, 'inactive');
+            if (!$contract['eligible']) {
+                Log::info('Subscription post-charge inactive state left unresolved without finite completion proof', [
+                    'subscription_id' => $snapshot->subscription_id,
+                    'donation_id' => $localDonationId,
+                    'reason' => $contract['reason'],
+                ]);
+
+                return ['synchronized' => false, 'deferred' => false, 'reason' => $contract['reason']];
+            }
+
+            $linkage = $this->lifecycleService()->verifyCompletedTransactionLinkage(
+                $snapshot,
+                $remote,
+                $authoritativeOrderId,
+                $authoritativeTxId,
+                $localDonationId,
+                false
+            );
+            if (!$linkage['linked']) {
+                Log::info('Subscription post-charge completion skipped due to missing transaction linkage', [
+                    'subscription_id' => $snapshot->subscription_id,
+                    'donation_id' => $localDonationId,
+                    'reason' => $linkage['reason'] ?? 'unlinked',
+                ]);
+
+                return ['synchronized' => false, 'deferred' => false, 'reason' => $linkage['reason'] ?? 'unlinked'];
+            }
+
+            $sync = $this->applyVerifiedNaturalCompletion($snapshot, $guardOwner, $remote, $contract, $linkage);
+            return [
+                'synchronized' => $sync['outcome'] === 'updated',
+                'deferred' => in_array($sync['outcome'], ['guard_lost', 'state_conflict'], true),
+                'reason' => $sync['outcome'] === 'updated' ? 'verified_finite_schedule_completed' : $sync['outcome'],
+            ];
+        }
+
+        return ['synchronized' => false, 'deferred' => false, 'reason' => 'unsupported_provider_status'];
+    }
+
     protected function manage(Subscription $subscription, string $operation): array
     {
         $guard = $this->acquireGuard($subscription);
@@ -192,6 +330,15 @@ class SubscriptionManagementService
             }
             if ($operation === 'cancel' && $state === 'cancelled') {
                 return $this->verifyCancelledNoOp($subscription, $guardOwner);
+            }
+            if ($state === 'completed') {
+                $completedMsg = match ($operation) {
+                    'pause' => 'Subscription yang telah selesai tidak dapat dijeda.',
+                    'resume' => 'Subscription yang telah selesai tidak dapat dilanjutkan.',
+                    default => 'Subscription yang telah selesai tidak memerlukan pembatalan.',
+                };
+
+                return $this->snapshotResponse($subscription, $completedMsg, 422);
             }
 
             // Checkpoint 2 & 3: Initial GET + verifikasi kepemilikan guard pada return maupun exception
@@ -250,6 +397,15 @@ class SubscriptionManagementService
                 }
             }
             if ($operation === 'pause' && $beforeProviderStatus === 'inactive') {
+                $completionCheck = $this->lifecycleService()->evaluateFiniteCompletionContract($subscription, $remoteBefore, $beforeProviderStatus);
+                if ($completionCheck['eligible']) {
+                    return $this->snapshotResponse(
+                        $subscription,
+                        'Kontrak langganan pada penyedia tampak telah selesai; gunakan Periksa Status untuk sinkronisasi aman.',
+                        409
+                    );
+                }
+
                 return $this->applyLocalState($subscription, $guardOwner, 'inactive', 'paused', 'Subscription sudah dinonaktifkan oleh provider.', $beforeSchedule);
             }
             if ($operation === 'resume' && $beforeProviderStatus === 'active') {
@@ -662,24 +818,8 @@ class SubscriptionManagementService
             ];
 
             if ($managementState !== 'cancelled') {
-                $existingScheduleMeta = is_array($metadata['schedule'] ?? null) ? $metadata['schedule'] : [];
-                $existingCanonical = ($existingScheduleMeta['next_execution_source'] ?? null) === 'provider_confirmed'
-                    ? $this->scheduleService()->parseProviderTimestamp($existingScheduleMeta['next_execution_utc'] ?? null)
-                    : ['valid' => false];
-
-                $rawScheduleTs = $remoteSchedule !== null ? ($remoteSchedule['next_execution_at'] ?? null) : null;
-                $parsed = $this->scheduleService()->parseMidtransSubscriptionScheduleTimestamp(
-                    $rawScheduleTs,
-                    SubscriptionScheduleService::SOURCE_MIDTRANS_SUBSCRIPTION_GET
-                );
-                if ($parsed['valid']) {
-                    $attributes['next_execution_at'] = $parsed['utc'];
-                    $metadata['schedule'] = $this->scheduleService()->buildScheduleMetadata($parsed);
-                    $attributes['metadata'] = $metadata;
-                } elseif ($existingCanonical['valid'] && $locked->next_execution_at !== null) {
-                    $metadata['schedule'] = $this->scheduleService()->markPreservedScheduleStale($existingScheduleMeta, $parsed);
-                    $attributes['metadata'] = $metadata;
-                }
+                $remoteScheduleTs = $remoteSchedule !== null ? ($remoteSchedule['next_execution_at'] ?? null) : null;
+                $this->applyScheduleRefreshToAttributes($locked, $metadata, $remoteScheduleTs, $attributes);
             }
 
             return $attributes;
@@ -698,6 +838,124 @@ class SubscriptionManagementService
     }
 
     /**
+     * Rekonsiliasi non-pending: sinkronisasi jadwal aktif terverifikasi, klasifikasi penyelesaian finite terverifikasi,
+     * atau fail-closed consistency check tanpa pembatalan/pemulihan sepihak.
+     */
+    protected function reconcileNonPendingLifecycle(
+        Subscription $snapshot,
+        string $guardOwner,
+        array $remote,
+        string $providerStatus
+    ): array {
+        $localStatus = strtolower(trim((string) $snapshot->status));
+        $state = $snapshot->management_state;
+
+        if ($state === 'completed') {
+            $hasCompletedMeta = is_array($snapshot->metadata)
+                && (($snapshot->metadata['lifecycle']['classification'] ?? null) === 'completed');
+
+            if ($localStatus === 'inactive' && $providerStatus === 'inactive' && $hasCompletedMeta) {
+                return [
+                    'success' => true,
+                    'status' => 'inactive',
+                    'management_state' => 'completed',
+                    'message' => 'Tidak ada reconciliation pending. Langganan telah selesai secara terverifikasi.',
+                ];
+            }
+
+            return $this->snapshotResponse(
+                $snapshot,
+                'Terdeteksi ketidaksesuaian antara status selesai lokal dan status provider. Langganan selesai tidak diaktifkan kembali secara otomatis.',
+                409
+            );
+        }
+
+        if ($localStatus === 'active' && in_array($state, [null, 'active'], true)) {
+            if ($providerStatus === 'active') {
+                $sync = $this->applyVerifiedActiveScheduleRefresh($snapshot, $guardOwner, $remote);
+
+                if ($sync['outcome'] === 'guard_lost') {
+                    return $this->guardOwnershipLost($snapshot);
+                }
+
+                if ($sync['outcome'] === 'state_conflict') {
+                    return $this->snapshotResponse(
+                        $sync['subscription'] ?? $snapshot,
+                        'Status lokal berubah selama pemeriksaan penyedia.',
+                        409
+                    );
+                }
+
+                if ($sync['outcome'] === 'updated') {
+                    $updated = $sync['subscription'];
+                    $message = ($sync['schedule_outcome'] ?? null) === 'updated_fresh'
+                        ? 'Status aktif terverifikasi dan jadwal penagihan diperbarui dari penyedia.'
+                        : 'Status aktif terverifikasi, tetapi jadwal berikutnya dari penyedia belum dapat dipastikan.';
+
+                    return [
+                        'success' => true,
+                        'status' => $updated->status,
+                        'management_state' => $updated->management_state,
+                        'message' => $message,
+                    ];
+                }
+
+                return $this->evaluateNonPendingStateConsistency($snapshot, $providerStatus);
+            }
+
+            if ($providerStatus === 'inactive') {
+                $contract = $this->lifecycleService()->evaluateFiniteCompletionContract($snapshot, $remote, 'inactive');
+                if ($contract['eligible']) {
+                    $linkage = $this->lifecycleService()->verifyCompletedTransactionLinkage(
+                        $snapshot,
+                        $remote,
+                        null,
+                        null,
+                        null,
+                        true
+                    );
+
+                    if (!empty($linkage['performed_status_api_lookup'])) {
+                        $postLookupSnapshot = $this->verifyGuardOwnershipAndSnapshot($snapshot, $guardOwner);
+                        if (!$postLookupSnapshot) {
+                            return $this->guardOwnershipLost($snapshot);
+                        }
+                        $snapshot = $postLookupSnapshot;
+                    }
+
+                    if ($linkage['linked']) {
+                        $sync = $this->applyVerifiedNaturalCompletion($snapshot, $guardOwner, $remote, $contract, $linkage);
+
+                        if ($sync['outcome'] === 'guard_lost') {
+                            return $this->guardOwnershipLost($snapshot);
+                        }
+
+                        if ($sync['outcome'] === 'state_conflict') {
+                            return $this->snapshotResponse(
+                                $sync['subscription'] ?? $snapshot,
+                                'Status lokal berubah selama verifikasi penyelesaian langganan.',
+                                409
+                            );
+                        }
+
+                        if ($sync['outcome'] === 'updated') {
+                            $updated = $sync['subscription'];
+                            return [
+                                'success' => true,
+                                'status' => $updated->status,
+                                'management_state' => $updated->management_state,
+                                'message' => 'Sinkronisasi selesai; kontrak donasi rutin telah selesai secara terverifikasi.',
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+
+        return $this->evaluateNonPendingStateConsistency($snapshot, $providerStatus);
+    }
+
+    /**
      * Memverifikasi konsistensi status lokal, management_state, dan status provider
      * pada jalur non-pending tanpa melakukan sinkronisasi atau mutasi otomatis.
      */
@@ -708,6 +966,18 @@ class SubscriptionManagementService
         $metadata = is_array($subscription->metadata) ? $subscription->metadata : [];
         $hasVerifiedCancelEvidence = $this->hasVerifiedCancellationEvidence($metadata);
         $isExplicitProviderCancelled = in_array($providerStatus, ['cancelled', 'canceled'], true);
+
+        if ($state === 'completed') {
+            if ($localStatus === 'inactive' && $providerStatus === 'inactive') {
+                return [
+                    'success' => true,
+                    'status' => 'inactive',
+                    'management_state' => 'completed',
+                    'message' => 'Tidak ada reconciliation pending. Langganan telah selesai secara terverifikasi.',
+                ];
+            }
+            return $this->snapshotResponse($subscription, 'Terdeteksi ketidaksesuaian antara status selesai lokal dan status provider.', 409);
+        }
 
         if ($state === 'active') {
             if ($localStatus === 'active' && $providerStatus === 'active') {
@@ -933,24 +1203,8 @@ class SubscriptionManagementService
             ];
 
             if ($managementState !== 'cancelled') {
-                $existingScheduleMeta = is_array($metadata['schedule'] ?? null) ? $metadata['schedule'] : [];
-                $existingCanonical = ($existingScheduleMeta['next_execution_source'] ?? null) === 'provider_confirmed'
-                    ? $this->scheduleService()->parseProviderTimestamp($existingScheduleMeta['next_execution_utc'] ?? null)
-                    : ['valid' => false];
-
-                $rawScheduleTs = $remoteSchedule !== null ? ($remoteSchedule['next_execution_at'] ?? null) : null;
-                $parsed = $this->scheduleService()->parseMidtransSubscriptionScheduleTimestamp(
-                    $rawScheduleTs,
-                    SubscriptionScheduleService::SOURCE_MIDTRANS_SUBSCRIPTION_GET
-                );
-                if ($parsed['valid']) {
-                    $attributes['next_execution_at'] = $parsed['utc'];
-                    $metadata['schedule'] = $this->scheduleService()->buildScheduleMetadata($parsed);
-                    $attributes['metadata'] = $metadata;
-                } elseif ($existingCanonical['valid'] && $locked->next_execution_at !== null) {
-                    $metadata['schedule'] = $this->scheduleService()->markPreservedScheduleStale($existingScheduleMeta, $parsed);
-                    $attributes['metadata'] = $metadata;
-                }
+                $remoteScheduleTs = $remoteSchedule !== null ? ($remoteSchedule['next_execution_at'] ?? null) : null;
+                $this->applyScheduleRefreshToAttributes($locked, $metadata, $remoteScheduleTs, $attributes);
             }
 
             return $attributes;
@@ -968,9 +1222,153 @@ class SubscriptionManagementService
         ];
     }
 
+    protected function lifecycleService(): SubscriptionLifecycleService
+    {
+        return app(SubscriptionLifecycleService::class);
+    }
+
     protected function scheduleService(): SubscriptionScheduleService
     {
         return app(SubscriptionScheduleService::class);
+    }
+
+    /**
+     * Helper bersama pembaruan canonical schedule atau penandaan stale_preserved tanpa membuat jadwal fiktif.
+     *
+     * @return 'updated_fresh'|'stale_marked'|'no_change'
+     */
+    protected function applyScheduleRefreshToAttributes(
+        Subscription $locked,
+        array $metadata,
+        mixed $rawScheduleTs,
+        array &$attributes
+    ): string {
+        $existingScheduleMeta = is_array($metadata['schedule'] ?? null) ? $metadata['schedule'] : [];
+        $existingCanonical = ($existingScheduleMeta['next_execution_source'] ?? null) === 'provider_confirmed'
+            ? $this->scheduleService()->parseProviderTimestamp($existingScheduleMeta['next_execution_utc'] ?? null)
+            : ['valid' => false];
+
+        $parsed = $this->scheduleService()->parseMidtransSubscriptionScheduleTimestamp(
+            $rawScheduleTs,
+            SubscriptionScheduleService::SOURCE_MIDTRANS_SUBSCRIPTION_GET
+        );
+
+        if ($parsed['valid']) {
+            $attributes['next_execution_at'] = $parsed['utc'];
+            $metadata['schedule'] = $this->scheduleService()->buildScheduleMetadata($parsed);
+            $attributes['metadata'] = $metadata;
+            return 'updated_fresh';
+        }
+
+        if ($existingCanonical['valid'] && $locked->next_execution_at !== null) {
+            $metadata['schedule'] = $this->scheduleService()->markPreservedScheduleStale($existingScheduleMeta, $parsed);
+            $attributes['metadata'] = $metadata;
+            return 'stale_marked';
+        }
+
+        return 'no_change';
+    }
+
+    /**
+     * Memperbarui jadwal aktif terkonfirmasi di bawah row lock dan validasi kepemilikan guard.
+     *
+     * @return array{outcome: string, subscription: ?Subscription, schedule_outcome?: string}
+     */
+    protected function applyVerifiedActiveScheduleRefresh(
+        Subscription $subscription,
+        string $guardOwner,
+        array $remote
+    ): array {
+        $remoteSchedule = is_array($remote['schedule'] ?? null) ? $remote['schedule'] : null;
+        $rawScheduleTs = $remoteSchedule !== null ? ($remoteSchedule['next_execution_at'] ?? null) : null;
+
+        return DB::transaction(function () use ($subscription, $guardOwner, $rawScheduleTs): array {
+            $locked = Subscription::whereKey($subscription->id)->lockForUpdate()->first();
+            if (!$locked || $locked->operation_guard_owner !== $guardOwner) {
+                return ['outcome' => 'guard_lost', 'subscription' => $locked];
+            }
+
+            if (
+                strtolower(trim((string) $locked->status)) !== 'active'
+                || !in_array($locked->management_state, [null, 'active'], true)
+                || $locked->subscription_id !== $subscription->subscription_id
+                || !$this->midtrans->isExactAmountMatch($locked->nominal, $subscription->nominal)
+            ) {
+                return ['outcome' => 'state_conflict', 'subscription' => $locked];
+            }
+
+            $metadata = is_array($locked->metadata) ? $locked->metadata : [];
+            $attributes = [];
+            $scheduleOutcome = $this->applyScheduleRefreshToAttributes($locked, $metadata, $rawScheduleTs, $attributes);
+
+            if (empty($attributes)) {
+                return [
+                    'outcome' => 'unchanged',
+                    'subscription' => $locked,
+                    'schedule_outcome' => $scheduleOutcome,
+                ];
+            }
+
+            $locked->update($attributes);
+
+            return [
+                'outcome' => 'updated',
+                'subscription' => $locked->fresh(),
+                'schedule_outcome' => $scheduleOutcome,
+            ];
+        });
+    }
+
+    /**
+     * Menerapkan transisi status selesai alami (inactive + completed + next_execution_at=null)
+     * hanya jika guard masih dimiliki dan row terkunci masih memenuhi eligibilitas aktif.
+     *
+     * @return array{outcome: string, subscription: ?Subscription}
+     */
+    protected function applyVerifiedNaturalCompletion(
+        Subscription $subscription,
+        string $guardOwner,
+        array $remote,
+        array $contract,
+        array $linkage
+    ): array {
+        return DB::transaction(function () use ($subscription, $guardOwner, $remote, $contract, $linkage): array {
+            $locked = Subscription::whereKey($subscription->id)->lockForUpdate()->first();
+            if (!$locked || $locked->operation_guard_owner !== $guardOwner) {
+                return ['outcome' => 'guard_lost', 'subscription' => $locked];
+            }
+
+            if (
+                strtolower(trim((string) $locked->status)) !== 'active'
+                || !in_array($locked->management_state, [null, 'active'], true)
+                || $locked->subscription_id !== $subscription->subscription_id
+                || (int) $locked->user_id !== (int) $subscription->user_id
+                || (int) $locked->campaign_id !== (int) $subscription->campaign_id
+                || !$this->midtrans->isExactAmountMatch($locked->nominal, $subscription->nominal)
+            ) {
+                return ['outcome' => 'state_conflict', 'subscription' => $locked];
+            }
+
+            $existingMetadata = is_array($locked->metadata) ? $locked->metadata : [];
+            $updatedMetadata = $this->lifecycleService()->buildCompletedLifecycleMetadata(
+                $existingMetadata,
+                $remote,
+                $contract,
+                $linkage
+            );
+
+            $locked->update([
+                'status' => 'inactive',
+                'management_state' => 'completed',
+                'next_execution_at' => null,
+                'metadata' => $updatedMetadata,
+            ]);
+
+            return [
+                'outcome' => 'updated',
+                'subscription' => $locked->fresh(),
+            ];
+        });
     }
 
     protected function setReconciliation(

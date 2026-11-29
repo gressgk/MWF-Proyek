@@ -83,6 +83,21 @@ class MidtransPaymentService
         return $this->snapUrl;
     }
 
+    public function isProductionMode(): bool
+    {
+        return $this->isProduction;
+    }
+
+    public function getSubscriptionApiUrl(): string
+    {
+        return $this->subscriptionApiUrl;
+    }
+
+    public function getStatusApiUrl(): string
+    {
+        return $this->statusApiUrl;
+    }
+
     public function isConfigured(): bool
     {
         return !empty($this->serverKey);
@@ -281,17 +296,27 @@ class MidtransPaymentService
         // Pencegahan double charge: jika start_time ditentukan dalam options (misal 1 periode di masa depan setelah initial charge), gunakan itu
         $startTime = $options['start_time'] ?? $this->scheduleService()->formatOutboundStartTime(now()->utc());
 
+        $schedulePayload = [
+            'interval' => $interval,
+            'interval_unit' => $intervalUnit,
+            'start_time' => $startTime,
+        ];
+
+        if (array_key_exists('schedule_max_interval', $options)) {
+            $maxInterval = $options['schedule_max_interval'];
+            if (!is_int($maxInterval) || $maxInterval < 0) {
+                throw new MidtransApiException('Parameter schedule.max_interval langganan tidak valid.', 422);
+            }
+            $schedulePayload['max_interval'] = $maxInterval;
+        }
+
         $payload = [
             'name' => $name,
             'amount' => $normalizedAmount,
             'currency' => 'IDR',
             'payment_type' => $paymentType,
             'token' => $token,
-            'schedule' => [
-                'interval' => $interval,
-                'interval_unit' => $intervalUnit,
-                'start_time' => $startTime,
-            ],
+            'schedule' => $schedulePayload,
             'metadata' => [
                 'user_id' => $user->id,
                 'campaign_id' => $campaign->id,
@@ -304,6 +329,27 @@ class MidtransPaymentService
                 'email' => $user->email ?? 'donatur@wecare.test',
             ],
         ];
+
+        if (array_key_exists('retry_schedule', $options) && is_array($options['retry_schedule'])) {
+            $retryOpt = $options['retry_schedule'];
+            $retryInterval = $retryOpt['interval'] ?? null;
+            $retryUnit = $retryOpt['interval_unit'] ?? null;
+            $retryMax = $retryOpt['max_interval'] ?? null;
+
+            if (
+                !is_int($retryInterval) || $retryInterval < 1
+                || !is_string($retryUnit) || !in_array($retryUnit, ['minute', 'hour', 'day'], true)
+                || !is_int($retryMax) || $retryMax < 0
+            ) {
+                throw new MidtransApiException('Parameter retry_schedule langganan tidak valid.', 422);
+            }
+
+            $payload['retry_schedule'] = [
+                'interval' => $retryInterval,
+                'interval_unit' => $retryUnit,
+                'max_interval' => $retryMax,
+            ];
+        }
 
         if ($paymentType === 'gopay' && !empty($gopayAccountId)) {
             $payload['gopay'] = ['account_id' => $gopayAccountId];
@@ -508,15 +554,17 @@ class MidtransPaymentService
             }
         }
 
-        // 0. TZ0.2 + E5.2 4.3: Blokir sejak awal jika Donation memiliki penanda konflik atau outcome ambigu/manual-review.
+        // 0. TZ0.2 + E5.2 4.3 + E5.6: Blokir sejak awal jika Donation memiliki penanda konflik, outcome ambigu/manual-review, atau otorisasi E5.6 yang diblokir.
         $currentDonationDetail = Donation::whereKey($donation->id)->value('payment_status_detail')
             ?? $donation->payment_status_detail;
         if (in_array($currentDonationDetail, [
             'subscription_created_conflict_manual_review',
             'subscription_created_protected_conflict',
             'subscription_activation_ambiguous_manual_review',
+            RetiredSandboxCheckoutGuard::BLOCKED_PAYMENT_STATUS_DETAIL,
         ], true)) {
             $isAmbiguous = $currentDonationDetail === 'subscription_activation_ambiguous_manual_review';
+            $isBlockedE56 = $currentDonationDetail === RetiredSandboxCheckoutGuard::BLOCKED_PAYMENT_STATUS_DETAIL;
 
             return [
                 'success'      => false,
@@ -525,7 +573,9 @@ class MidtransPaymentService
                 'ambiguous'    => $isAmbiguous,
                 'message'      => $isAmbiguous
                     ? 'Status pembuatan langganan dari penyedia masih ambigu (misalnya timeout/server error). Pengiriman ulang otomatis diblokir untuk mencegah langganan ganda; silakan periksa riwayat atau hubungi pengelola.'
-                    : 'Aktivasi langganan memerlukan pemeriksaan manual karena konflik data penyedia; pembuatan ulang otomatis diblokir.',
+                    : ($isBlockedE56
+                        ? 'Aktivasi jadwal pengujian Sandbox E5.6 yang telah dipensiunkan diblokir permanen dan tidak dilanjutkan otomatis; pembayaran awal tetap aman.'
+                        : 'Aktivasi langganan memerlukan pemeriksaan manual karena konflik data penyedia; pembuatan ulang otomatis diblokir.'),
             ];
         }
 
@@ -681,6 +731,11 @@ class MidtransPaymentService
                             }
 
                             $mergedMetadata = array_merge($existingMeta, $attributes['metadata']);
+                            foreach (['e56_sandbox_override', 'lifecycle', 'cancellation'] as $preservedNamespace) {
+                                if (array_key_exists($preservedNamespace, $existingMeta)) {
+                                    $mergedMetadata[$preservedNamespace] = $existingMeta[$preservedNamespace];
+                                }
+                            }
                             $sub->update(array_merge($attributes, ['metadata' => $mergedMetadata]));
                         } else {
                             $sub = Subscription::create(array_merge([
@@ -994,8 +1049,6 @@ class MidtransPaymentService
 
         $scheduleService = $this->scheduleService();
         $intervalUnit  = ($donation->frequency === 'mingguan') ? 'week' : 'month';
-        $nextCycleTime = $scheduleService->calculateNextStartTime(now()->utc(), $donation->frequency);
-        $startTimeStr  = $scheduleService->formatOutboundStartTime($nextCycleTime);
 
         $subIdempotencyKey = $donation->idempotency_key
             ? str_replace('init_', '', $donation->idempotency_key)
@@ -1054,11 +1107,86 @@ class MidtransPaymentService
             ];
         }
 
+        // 3b. Penjaga permanen pensiunnya pengujian Sandbox E5.6: identitas e56sbx-/init_e56sbx- tanpa subscription_id terkonfirmasi
+        // tidak pernah diperbolehkan mengaktivasi langganan reguler baru (baik langsung maupun tertunda).
+        $retiredGuard = app(RetiredSandboxCheckoutGuard::class);
+        if ($retiredGuard->isRetiredDonation($donation)) {
+            $blockOutcome = DB::transaction(function () use ($donation, $retiredGuard): array {
+                $locked = Donation::where('id', $donation->id)->lockForUpdate()->first();
+                if (!$locked) {
+                    return ['state' => 'not_found', 'ambiguous' => false];
+                }
+
+                if (!empty($locked->subscription_id)) {
+                    return ['state' => 'has_subscription_id', 'ambiguous' => false];
+                }
+
+                if (in_array($locked->payment_status_detail, [
+                    'subscription_created_conflict_manual_review',
+                    'subscription_created_protected_conflict',
+                    'subscription_activation_ambiguous_manual_review',
+                    RetiredSandboxCheckoutGuard::BLOCKED_PAYMENT_STATUS_DETAIL,
+                ], true)) {
+                    return [
+                        'state' => 'protected_detail_preserved',
+                        'ambiguous' => $locked->payment_status_detail === 'subscription_activation_ambiguous_manual_review',
+                    ];
+                }
+
+                if ($locked->payment_status_detail === 'activation_in_progress') {
+                    $leaseStartedAt = $locked->updated_at;
+                    if ($leaseStartedAt && $leaseStartedAt->lte(now()->subMinutes(5))) {
+                        $locked->update(['payment_status_detail' => 'subscription_activation_ambiguous_manual_review']);
+                        return ['state' => 'stale_lease_ambiguous', 'ambiguous' => true];
+                    }
+
+                    return ['state' => 'active_guard_preserved', 'ambiguous' => false];
+                }
+
+                if ($locked->status === 'terverifikasi' && $retiredGuard->isRetiredDonation($locked)) {
+                    $locked->update([
+                        'payment_status_detail' => RetiredSandboxCheckoutGuard::BLOCKED_PAYMENT_STATUS_DETAIL,
+                    ]);
+                }
+
+                return ['state' => 'blocked', 'ambiguous' => false];
+            });
+
+            Log::warning('Aktivasi langganan untuk identitas pengujian Sandbox E5.6 yang telah dipensiunkan diblokir permanen', [
+                'order_id'    => $donation->order_id,
+                'donation_id' => $donation->id,
+                'reason'      => RetiredSandboxCheckoutGuard::RETIRED_REASON,
+                'guard_state' => $blockOutcome['state'],
+            ]);
+
+            $blockedMessage = match ($blockOutcome['state']) {
+                'active_guard_preserved' => 'Aktivasi langganan sedang berlangsung pada guard aktif; status guard dipertahankan tanpa penimpaan.',
+                'stale_lease_ambiguous' => 'Status pembuatan langganan dari penyedia masih ambigu (lease aktivasi kedaluwarsa). Pengiriman ulang otomatis diblokir.',
+                default => $retiredGuard->blockedActivationMessage(),
+            };
+
+            return [
+                'success'      => false,
+                'subscription' => null,
+                'recoverable'  => false,
+                'ambiguous'    => $blockOutcome['ambiguous'],
+                'message'      => $blockedMessage,
+            ];
+        }
+
+        $activationReferenceUtc = now()->utc();
+        $nextCycleTime = $scheduleService->calculateNextStartTime($activationReferenceUtc, $donation->frequency);
+        $startTimeStr = $scheduleService->formatOutboundStartTime($nextCycleTime);
+
         // 4. State guard atomik untuk koordinasi concurrent request + verifikasi terhadap snapshot bukti bayar otoritatif (C4, D0.2, F1, F4)
-        $guardResult = DB::transaction(function () use ($donation, $verifiedPaymentSnapshot): array {
+        $guardResult = DB::transaction(function () use ($donation, $verifiedPaymentSnapshot, $retiredGuard): array {
             $locked = Donation::where('id', $donation->id)->lockForUpdate()->first();
             if (!$locked) {
                 return ['state' => 'not_found', 'nominal' => null, 'subscription_id' => null];
+            }
+
+            if ($retiredGuard->isRetiredDonation($locked)) {
+                return ['state' => 'retired_e56_blocked', 'nominal' => null, 'subscription_id' => $locked->subscription_id];
             }
 
             if ($locked->status !== 'terverifikasi') {
@@ -1205,6 +1333,16 @@ class MidtransPaymentService
             ];
         }
 
+        if ($stateAcquired === 'retired_e56_blocked') {
+            return [
+                'success'      => false,
+                'subscription' => null,
+                'recoverable'  => false,
+                'ambiguous'    => false,
+                'message'      => $retiredGuard->blockedActivationMessage(),
+            ];
+        }
+
         if ($stateAcquired !== 'acquired') {
             return [
                 'success'      => false,
@@ -1216,6 +1354,12 @@ class MidtransPaymentService
 
         // 5. Eksekusi Create Subscription API DI LUAR DATABASE TRANSACTION
         try {
+            $createOptions = [
+                'start_time' => $startTimeStr,
+                'local_donation_id' => $donation->id ? (int) $donation->id : null,
+                'correlation_ref' => $donation->order_id,
+            ];
+
             $subResult = $this->createSubscription(
                 $user,
                 $campaign,
@@ -1225,11 +1369,7 @@ class MidtransPaymentService
                 $verifiedToken,
                 (bool) $donation->is_anonim,
                 $subIdempotencyKey,
-                [
-                    'start_time' => $startTimeStr,
-                    'local_donation_id' => $donation->id ? (int) $donation->id : null,
-                    'correlation_ref' => $donation->order_id,
-                ]
+                $createOptions
             );
         } catch (MidtransSubscriptionResponseException $e) {
             // Provider mengembalikan ID tetapi respons nominal tidak terverifikasi (TZ0.2: simpan bukti tanpa menimpa/mengaitkan konflik)
@@ -1853,7 +1993,7 @@ class MidtransPaymentService
      */
     protected function isSubscriptionProtectedFromRecovery(Subscription $sub): bool
     {
-        if (in_array($sub->management_state, ['cancelled', 'paused', 'reconciliation'], true)) {
+        if (in_array($sub->management_state, ['cancelled', 'paused', 'completed', 'reconciliation'], true)) {
             return true;
         }
 

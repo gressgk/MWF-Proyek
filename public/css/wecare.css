@@ -107,6 +107,7 @@ a:hover { color: var(--wc-red); }
 .wc-badge-terjadwal { background-color: #E4EEE3; color: var(--wc-green); }
 .wc-badge-paused { background-color: #F3ECE2; color: var(--wc-brown); }
 .wc-badge-cancelled { background-color: #FBE0D8; color: var(--wc-red); }
+.wc-badge-completed { background-color: #E6F0FA; color: #1D4E89; }
 .wc-badge-neutral { background-color: #EFEAE4; color: var(--wc-brown-dark); }
 .wc-notice-warning { color: #8a5300; font-weight: 500; }
 .wc-sub-item:last-child { border-bottom: 0 !important; padding-bottom: 0 !important; margin-bottom: 0 !important; }
@@ -265,6 +266,10 @@ a:hover { color: var(--wc-red); }
 [data-bs-theme="dark"] .wc-badge-cancelled {
     background-color: #49352f;
     color: var(--wc-red);
+}
+[data-bs-theme="dark"] .wc-badge-completed {
+    background-color: #26394D;
+    color: #A6C8F0;
 }
 [data-bs-theme="dark"] .wc-badge-neutral {
     background-color: #3C414A;

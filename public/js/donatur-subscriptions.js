@@ -57,6 +57,9 @@
         if (state.managementState === 'cancelled' || state.status === 'cancelled') {
             return true;
         }
+        if (state.managementState === 'completed') {
+            return true;
+        }
         if (state.managementState === 'reconciliation') {
             return true;
         }
@@ -229,6 +232,14 @@
             };
         }
 
+        if (mgmtState === 'completed') {
+            return {
+                label: 'Selesai',
+                badgeClass: 'wc-badge wc-badge-completed',
+                actions: [],
+            };
+        }
+
         if (mgmtState === 'reconciliation') {
             return {
                 label: 'Menunggu Verifikasi',
@@ -246,10 +257,17 @@
         }
 
         if (localStatus === 'active' && (mgmtState === null || mgmtState === 'active')) {
+            const schedStatus = item && item.schedule && item.schedule.status
+                ? String(item.schedule.status).trim()
+                : '';
+            const needsVerification = schedStatus === 'past_awaiting_refresh'
+                || schedStatus === 'stale_preserved'
+                || schedStatus === 'awaiting_verification';
+
             return {
                 label: 'Aktif',
                 badgeClass: 'wc-badge wc-badge-terjadwal',
-                actions: ['pause', 'cancel'],
+                actions: needsVerification ? ['reconcile', 'pause', 'cancel'] : ['pause', 'cancel'],
             };
         }
 
@@ -289,6 +307,10 @@
         const schedStatus = String(schedule.status || 'unavailable');
 
         if (mgmtState === 'cancelled' || localStatus === 'cancelled') {
+            return 'Tidak ada penagihan otomatis berikutnya.';
+        }
+
+        if (mgmtState === 'completed') {
             return 'Tidak ada penagihan otomatis berikutnya.';
         }
 

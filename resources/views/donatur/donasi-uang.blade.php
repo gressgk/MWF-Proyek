@@ -91,6 +91,14 @@
                             setTimeout(openSnapPopup, 500);
                         });
                     </script>
+                @elseif (!empty($e56RetiredError))
+                    <div class="alert alert-danger border mb-4" id="e56SandboxRetiredNotice" data-reason="{{ $e56RetiredError['reason'] }}">
+                        <strong class="d-block mb-1"><i class="bi bi-shield-x me-1"></i> Mode Pengujian Sandbox E5.6 Telah Dipensiunkan</strong>
+                        <p class="mb-2 small">{{ $e56RetiredError['message'] }}</p>
+                        <a href="{{ route('donatur.donasi.uang', $campaign->slug) }}" class="btn btn-sm wc-btn-outline">
+                            Buka Donasi Normal
+                        </a>
+                    </div>
                 @else
                     {{-- Form Input Donasi Uang --}}
                     <form method="POST" action="{{ route('donatur.donasi.uang', $campaign->slug) }}" id="formDonasiUang">
