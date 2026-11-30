@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Campaign;
+use App\Services\ApprovalNotificationService;
 use Illuminate\Http\Request;
 
 class ApproveCampaignController extends Controller
@@ -27,7 +28,12 @@ class ApproveCampaignController extends Controller
             'alasan_ditolak' => null,
         ]);
 
-        return back()->with('success', 'Campaign approved successfully.');
+        $emailDiantrekan = app(ApprovalNotificationService::class)
+            ->sendCampaign($campaign, true);
+
+        return back()->with('success', $emailDiantrekan
+            ? 'Campaign disetujui. Email notifikasi telah diantrekan.'
+            : 'Campaign disetujui, tetapi email gagal diantrekan. Periksa log Laravel.');
     }
 
     public function reject(Request $request, Campaign $campaign)
@@ -47,6 +53,11 @@ class ApproveCampaignController extends Controller
             'alasan_ditolak' => $validated['alasan_ditolak'],
         ]);
 
-        return back()->with('success', 'Campaign rejected successfully.');
+        $emailDiantrekan = app(ApprovalNotificationService::class)
+            ->sendCampaign($campaign, false, $validated['alasan_ditolak']);
+
+        return back()->with('success', $emailDiantrekan
+            ? 'Campaign ditolak. Email notifikasi telah diantrekan.'
+            : 'Campaign ditolak, tetapi email gagal diantrekan. Periksa log Laravel.');
     }
 }

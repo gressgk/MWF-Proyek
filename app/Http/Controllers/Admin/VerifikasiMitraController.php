@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\ApprovalNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
@@ -60,8 +61,12 @@ class VerifikasiMitraController extends Controller
                 ]);
         });
 
+        $emailDiantrekan = app(ApprovalNotificationService::class)->sendMitra($user, true);
+
         return redirect()->back()
-            ->with('pesan', 'Mitra berhasil disetujui.');
+            ->with('pesan', $emailDiantrekan
+                ? 'Mitra berhasil disetujui. Email notifikasi telah diantrekan.'
+                : 'Mitra berhasil disetujui, tetapi email gagal diantrekan. Periksa log Laravel.');
     }
 
     public function reject(Request $request, User $user)
@@ -88,7 +93,12 @@ class VerifikasiMitraController extends Controller
                 ]);
         });
 
+        $emailDiantrekan = app(ApprovalNotificationService::class)
+            ->sendMitra($user, false, $validated['alasan_ditolak']);
+
         return redirect()->back()
-            ->with('pesan', 'Mitra berhasil ditolak.');
+            ->with('pesan', $emailDiantrekan
+                ? 'Mitra berhasil ditolak. Email notifikasi telah diantrekan.'
+                : 'Mitra berhasil ditolak, tetapi email gagal diantrekan. Periksa log Laravel.');
     }
 }
