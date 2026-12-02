@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 class SettingsController extends Controller
@@ -17,10 +18,7 @@ class SettingsController extends Controller
     {
         $user = getAuthUser();
 
-        $subscriptions = Subscription::where('user_id', $user->id)
-            ->with(['campaign:id,judul,slug'])
-            ->orderByDesc('id')
-            ->get();
+        $subscriptions = Subscription::where('user_id', $user->id)->with(['campaign:id,judul,slug'])->orderByDesc('id')->get();
 
         $subscriptionItems = $subscriptions->map(function (Subscription $subscription) use ($scheduleService): array {
             $scheduleData = $scheduleService->serializeForApi($subscription);
@@ -51,7 +49,9 @@ class SettingsController extends Controller
 
         $subscriptionsIndexUrl = route('donatur.subscriptions.index');
 
-        return view('donatur.settings', compact('user', 'subscriptionItems', 'subscriptionsIndexUrl'));
+        $preferensi = DB::table('notification_preferences')->where('user_id', $user->id)->first();
+
+        return view('donatur.settings', compact('user', 'subscriptionItems', 'subscriptionsIndexUrl', 'preferensi'));
     }
 
     // Update profil
@@ -90,7 +90,6 @@ class SettingsController extends Controller
             }
 
             $user->update($data);
-
         } catch (\Throwable $e) {
             if ($fotoBaru) {
                 Storage::disk('public')->delete($fotoBaru);
@@ -98,8 +97,7 @@ class SettingsController extends Controller
 
             report($e);
 
-            return back()->withInput()
-                ->with('pesan', 'Profil gagal diperbarui.');
+            return back()->withInput()->with('pesan', 'Profil gagal diperbarui.');
         }
 
         // Hapus foto lama
@@ -111,8 +109,7 @@ class SettingsController extends Controller
             }
         }
 
-        return redirect()->route('donatur.settings')
-            ->with('pesan', 'Profil berhasil diperbarui.');
+        return redirect()->route('donatur.settings')->with('pesan', 'Profil berhasil diperbarui.');
     }
 
     // Ganti password
@@ -141,7 +138,38 @@ class SettingsController extends Controller
         $user->remember_token = Str::random(60);
         $user->save();
 
-        return redirect()->route('donatur.settings')
-            ->with('pesan', 'Password berhasil diubah.');
+        return redirect()->route('donatur.settings')->with('pesan', 'Password berhasil diubah.');
+    }
+
+
+
+    // Preferensi notifikasi
+    public function simpanPreferensi(Request $request)
+    {
+        $validated = $request->validate([
+            'email_status_donasi' => 'required|boolean',
+            'email_reminder_rutin' => 'required|boolean',
+        ]);
+
+        $user = getAuthUser();
+
+        $data = [
+            'email_status_donasi' => $validated['email_status_donasi'],
+            'email_reminder_rutin' => $validated['email_reminder_rutin'],
+            'updated_at' => now(),
+        ];
+
+        $preferensi = DB::table('notification_preferences')->where('user_id', $user->id)->first();
+
+        if ($preferensi) {
+            DB::table('notification_preferences')->where('user_id', $user->id)->update($data);
+        } else {
+            $data['user_id'] = $user->id;
+            $data['created_at'] = now();
+
+            DB::table('notification_preferences')->insert($data);
+        }
+
+        return redirect()->route('donatur.settings')->with('pesan', 'Preferensi notifikasi berhasil disimpan.');
     }
 }

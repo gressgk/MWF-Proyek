@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class LoginController extends Controller
 {
@@ -29,6 +30,14 @@ class LoginController extends Controller
 
         if (Auth::attempt($credential, $remember)) {
             $request->session()->regenerate();
+            // Catat login
+            DB::table('user_activities')->insert([
+                'user_id' => getAuthUser()->id,
+                'actor_id' => getAuthUser()->id,
+                'aktivitas' => 'login',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
 
             if (getAuthUser()->role == 'admin') {
                 return redirect()->route('admin.dashboard');
@@ -45,6 +54,19 @@ class LoginController extends Controller
 
     public function logout(Request $request)
     {
+        $user = getAuthUser();
+
+        if ($user) {
+            // Catat logout
+            DB::table('user_activities')->insert([
+                'user_id' => $user->id,
+                'actor_id' => $user->id,
+                'aktivitas' => 'logout',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
         Auth::logout();
 
         $request->session()->invalidate();
