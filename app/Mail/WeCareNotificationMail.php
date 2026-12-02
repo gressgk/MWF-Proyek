@@ -19,6 +19,6 @@ class WeCareNotificationMail extends Mailable
     public function build()
     {
         return $this->subject($this->subjectEmail)
-            ->view('emails.wecare-notification');
+            ->view('mail.wecare-notification');
     }
 }
