@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Events\DonationPaymentVerified;
 use App\Models\Campaign;
 use App\Models\Donation;
 use App\Models\Subscription;
 use App\Services\CampaignProgressService;
+use App\Services\DonationPaymentVerifiedPublisher;
 use App\Services\MidtransPaymentService;
 use App\Services\SubscriptionManagementService;
 use Illuminate\Http\Request;
@@ -546,6 +548,7 @@ class MidtransRecurringWebhookController extends Controller
                         return; // Sudah diproses oleh request paralel / representasi ID lain
                     }
 
+                    $verifiedAt = now()->utc();
                     $donation = Donation::create([
                         'campaign_id'                => $subscription->campaign_id,
                         'user_id'                    => $subscription->user_id,
@@ -558,11 +561,11 @@ class MidtransRecurringWebhookController extends Controller
                         'subscription_id'            => $subscription->subscription_id,
                         'status'                     => 'terverifikasi',
                         'payment_status_detail'      => 'settled',
-                        'webhook_processed_at'       => now(),
+                        'webhook_processed_at'       => $verifiedAt,
                         'webhook_transaction_status' => $transactionStatus,
                         'webhook_fraud_status'       => $fraudStatus ?? 'accept',
                         'idempotency_key'            => Str::uuid()->toString(),
-                        'tanggal_diterima'           => now(),
+                        'tanggal_diterima'           => $verifiedAt,
                     ]);
 
                     // Perbarui progress Campaign (terkumpul_nominal)
@@ -572,6 +575,12 @@ class MidtransRecurringWebhookController extends Controller
                     }
 
                     $createdDonationId = (int) $donation->id;
+
+                    DonationPaymentVerifiedPublisher::safelyRegisterAfterCommit(
+                        $donation,
+                        DonationPaymentVerified::KIND_RECURRING_CYCLE,
+                        $verifiedAt
+                    );
 
                     Log::info('Midtrans recurring webhook: siklus berhasil dicatat', [
                         'charge_order_id' => $authoritativeOrderId,

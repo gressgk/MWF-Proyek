@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Subscription;
+use DateTimeInterface;
 use Illuminate\Support\Carbon;
 
 class SubscriptionScheduleService
@@ -467,7 +468,7 @@ class SubscriptionScheduleService
      *
      * @return array{next_execution_at: ?string, schedule: array<string, mixed>}
      */
-    public function serializeForApi(Subscription $subscription): array
+    public function serializeForApi(Subscription $subscription, ?DateTimeInterface $evaluationTime = null): array
     {
         $meta = is_array($subscription->metadata) ? $subscription->metadata : [];
         $scheduleMeta = is_array($meta['schedule'] ?? null) ? $meta['schedule'] : [];
@@ -522,7 +523,10 @@ class SubscriptionScheduleService
             ? $canonicalParsed['utc']->copy()->utc()
             : null;
         $canonicalIsoUtc = $canonicalUtc?->toIso8601ZuluString();
-        $isPastCanonical = $canonicalUtc !== null && $canonicalUtc->lte(now()->utc());
+        $referenceUtc = $evaluationTime !== null
+            ? Carbon::createFromInterface($evaluationTime)->utc()
+            : now()->utc();
+        $isPastCanonical = $canonicalUtc !== null && $canonicalUtc->lte($referenceUtc);
         $isStalePreserved = ($scheduleMeta['freshness'] ?? 'fresh') === 'stale_preserved';
 
         $resolvedCanonicalFreshness = $canonicalUtc === null

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Events\DonationPaymentVerified;
 use App\Models\Campaign;
 use App\Models\Donation;
 use App\Models\Subscription;
@@ -991,18 +992,25 @@ class MidtransPaymentService
                     return false;
                 }
                 if ($locked->status !== 'terverifikasi') {
+                    $verifiedAt = now()->utc();
                     $locked->update([
                         'status'                     => 'terverifikasi',
                         'payment_status_detail'      => 'settled',
-                        'webhook_processed_at'       => now(),
+                        'webhook_processed_at'       => $verifiedAt,
                         'webhook_transaction_status' => $remoteTxStatus,
                         'webhook_fraud_status'       => $remoteFraud,
-                        'tanggal_diterima'           => now(),
+                        'tanggal_diterima'           => $verifiedAt,
                     ]);
                     $campaign = Campaign::find($locked->campaign_id);
                     if ($campaign) {
                         app(CampaignProgressService::class)->recalculate($campaign);
                     }
+
+                    DonationPaymentVerifiedPublisher::safelyRegisterAfterCommit(
+                        $locked,
+                        DonationPaymentVerified::KIND_RECURRING_INITIAL,
+                        $verifiedAt
+                    );
                 }
                 return true;
             });
@@ -2267,10 +2275,11 @@ class MidtransPaymentService
             // 4. Out-of-order recovery: Jika saat ini 'gagal' tapi sudah diverifikasi oleh provider sebelum transaksi DB
             if ($locked->status === 'gagal') {
                 if ($isPreVerifiedRecovery) {
+                    $verifiedAt = now()->utc();
                     $locked->update([
                         'status' => 'terverifikasi',
                         'payment_status_detail' => 'settled',
-                        'webhook_processed_at' => now(),
+                        'webhook_processed_at' => $verifiedAt,
                         'webhook_transaction_status' => $transactionStatus,
                         'webhook_fraud_status' => $fraudStatus,
                     ]);
@@ -2279,6 +2288,12 @@ class MidtransPaymentService
                     if ($campaign) {
                         $progressService->recalculate($campaign);
                     }
+
+                    DonationPaymentVerifiedPublisher::safelyRegisterAfterCommit(
+                        $locked,
+                        null,
+                        $verifiedAt
+                    );
 
                     Log::info('Midtrans: Out-of-order settlement verified after prior failure', [
                         'order_id' => $locked->order_id,
@@ -2331,8 +2346,10 @@ class MidtransPaymentService
                 $newDetail = 'pending';
             }
 
+            $verifiedAt = $newStatus === 'terverifikasi' ? now()->utc() : null;
+
             $updateData = [
-                'webhook_processed_at' => now(),
+                'webhook_processed_at' => $verifiedAt ?? now(),
                 'webhook_transaction_status' => $transactionStatus,
                 'webhook_fraud_status' => $fraudStatus,
             ];
@@ -2351,6 +2368,12 @@ class MidtransPaymentService
                 if ($campaign) {
                     $progressService->recalculate($campaign);
                 }
+
+                DonationPaymentVerifiedPublisher::safelyRegisterAfterCommit(
+                    $locked,
+                    null,
+                    $verifiedAt
+                );
             }
 
             return [
