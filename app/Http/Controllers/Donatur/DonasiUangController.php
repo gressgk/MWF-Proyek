@@ -516,18 +516,25 @@ class DonasiUangController extends Controller
                     }
 
                     if ($locked->status !== 'terverifikasi') {
+                        $verifiedAt = now()->utc();
                         $locked->update([
                             'status'                     => 'terverifikasi',
                             'payment_status_detail'      => 'settled',
-                            'webhook_processed_at'       => now(),
+                            'webhook_processed_at'       => $verifiedAt,
                             'webhook_transaction_status' => $txStatus,
                             'webhook_fraud_status'       => $fraudStatus,
-                            'tanggal_diterima'           => now(),
+                            'tanggal_diterima'           => $verifiedAt,
                         ]);
                         $campaign = Campaign::find($locked->campaign_id);
                         if ($campaign) {
                             app(\App\Services\CampaignProgressService::class)->recalculate($campaign);
                         }
+
+                        \App\Services\DonationPaymentVerifiedPublisher::safelyRegisterAfterCommit(
+                            $locked,
+                            \App\Events\DonationPaymentVerified::KIND_RECURRING_INITIAL,
+                            $verifiedAt
+                        );
                     }
 
                     return true;
