@@ -7,18 +7,41 @@
         <div class="alert alert-success">{{ session('success') }}</div>
     @endif
 
+    @php
+        $butuhUang = in_array($campaign->tipe_bantuan, ['uang', 'keduanya']);
+        $butuhBarang = in_array($campaign->tipe_bantuan, ['barang', 'keduanya']);
+
+        $persenUang =
+            $campaign->target_nominal > 0
+                ? min(100, intval(($campaign->terkumpul_nominal / $campaign->target_nominal) * 100))
+                : 0;
+        $persenBarang =
+            $campaign->target_barang > 0
+                ? min(100, intval(($campaign->terkumpul_barang / $campaign->target_barang) * 100))
+                : 0;
+    @endphp
+
     <div class="row g-4">
         <div class="col-lg-8">
             <div class="wc-card overflow-hidden mb-4">
-                <div style="height: 260px; background: linear-gradient(135deg, #FBDCD3, #FDEFD9);"
-                    class="d-flex align-items-center justify-content-center">
-                    <i class="bi bi-heart-fill text-white" style="font-size: 4rem;"></i>
-                </div>
+
+                {{-- Foto sampul (placeholder kalau belum ada) --}}
+                @if ($campaign->foto_sampul)
+                    <img src="{{ asset('storage/' . $campaign->foto_sampul) }}" alt="{{ $campaign->judul }}"
+                        class="w-100 d-block" style="height: auto; max-height: 420px; object-fit: contain;">
+                @else
+                    <div style="height: 260px; background: linear-gradient(135deg, #FBDCD3, #FDEFD9);"
+                        class="d-flex align-items-center justify-content-center">
+                        <i class="bi bi-heart-fill text-white" style="font-size: 4rem;"></i>
+                    </div>
+                @endif
+
                 <div class="p-4">
                     <div class="d-flex gap-2 mb-3">
                         <span class="wc-badge wc-badge-{{ $campaign->urgensi }}">{{ ucfirst($campaign->urgensi) }}</span>
-                        <span
-                            class="wc-badge wc-badge-biasa">{{ $campaign->Category->nama ?? $campaign->kategori_lainnya }}</span>
+                        <span class="wc-badge wc-badge-biasa">
+                            {{ $campaign->kategori_lainnya ?: $campaign->Category->nama ?? '-' }}
+                        </span>
                     </div>
                     <h3 class="fw-bold mb-2">{{ $campaign->judul }}</h3>
                     <p class="text-secondary mb-4">
@@ -94,31 +117,39 @@
         </div>
 
         <div class="col-lg-4">
-            <div class="wc-card p-4 mb-3" style="position: sticky; top: 90px;">
-                @if ($campaign->tipe_bantuan != 'barang')
+            <div class="wc-card p-4 mb-3">
+
+                {{-- Progres uang --}}
+                @if ($butuhUang)
                     <div class="wc-progress mb-2">
-                        <div style="width: {{ $campaign->progres_persen }}%"></div>
+                        <div style="width: {{ $persenUang }}%"></div>
                     </div>
                     <p class="mb-1"><strong>Rp{{ number_format($campaign->terkumpul_nominal, 0, ',', '.') }}</strong></p>
                     <p class="small text-secondary mb-4">terkumpul dari target
                         Rp{{ number_format($campaign->target_nominal, 0, ',', '.') }}</p>
-                @else
+                @endif
+
+                {{-- Progres barang --}}
+                @if ($butuhBarang)
                     <div class="wc-progress mb-2">
-                        <div style="width: {{ $campaign->progres_persen }}%"></div>
+                        <div style="width: {{ $persenBarang }}%"></div>
                     </div>
-                    <p class="mb-1"><strong>{{ $campaign->terkumpul_barang }} {{ $campaign->satuan_barang }}</strong>
+                    <p class="mb-1">
+                        <strong>{{ number_format($campaign->terkumpul_barang, 0, ',', '.') }}
+                            {{ $campaign->satuan_barang }}</strong>
                     </p>
-                    <p class="small text-secondary mb-4">terkumpul dari target {{ $campaign->target_barang }}
+                    <p class="small text-secondary mb-4">terkumpul dari target
+                        {{ number_format($campaign->target_barang, 0, ',', '.') }}
                         {{ $campaign->satuan_barang }}</p>
                 @endif
 
                 <div class="d-grid gap-2">
-                    @if (in_array($campaign->tipe_bantuan, ['uang', 'keduanya']))
+                    @if ($butuhUang)
                         <a href="{{ route('donatur.donasi.uang', $campaign->slug) }}" class="wc-btn-primary">
                             <i class="bi bi-cash-coin me-1"></i> Donasi Uang
                         </a>
                     @endif
-                    @if (in_array($campaign->tipe_bantuan, ['barang', 'keduanya']))
+                    @if ($butuhBarang)
                         <a href="{{ route('donatur.donasi.barang', $campaign->slug) }}" class="wc-btn-outline">
                             <i class="bi bi-box-seam me-1"></i> Donasi Barang
                         </a>
@@ -141,12 +172,23 @@
                 </div>
             </div>
 
+            {{-- QR Code campaign --}}
             <div class="wc-card p-4 text-center">
                 <p class="small fw-semibold mb-2">QR Code Campaign</p>
-                <div class="border rounded p-3 d-inline-block bg-white">
-                    <i class="bi bi-qr-code" style="font-size: 4rem;"></i>
-                </div>
-                <p class="small text-secondary mt-2 mb-0">Scan untuk share campaign ini</p>
+
+                @if ($campaign->qr_code_path)
+                    <div class="border rounded p-3 d-inline-block bg-white">
+                        <img src="{{ asset('storage/' . $campaign->qr_code_path) }}" alt="QR Code {{ $campaign->judul }}"
+                            width="160" height="160">
+                    </div>
+                    <p class="small text-secondary mt-2 mb-2">Scan untuk share campaign ini</p>
+                    <a href="{{ asset('storage/' . $campaign->qr_code_path) }}" download="QR-{{ $campaign->slug }}.svg"
+                        class="small">
+                        <i class="bi bi-download me-1"></i>Unduh QR
+                    </a>
+                @else
+                    <p class="small text-secondary mb-0">QR code belum tersedia untuk campaign ini.</p>
+                @endif
             </div>
         </div>
     </div>

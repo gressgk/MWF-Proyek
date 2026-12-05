@@ -97,8 +97,8 @@
                     </div>
 
                     <div class="col-md-6 mb-3">
-                        <label class="form-label fw-semibold">Satuan</label>
-                        <input type="text" name="satuan_barang" class="form-control" placeholder="pcs / paket / dus"
+                        <label class="form-label fw-semibold">Bentuk Barang</label>
+                        <input type="text" name="satuan_barang" class="form-control" placeholder="lusin bolpen/ball baju"
                             value="{{ old('satuan_barang', $campaign->satuan_barang ?? '') }}">
                     </div>
                 </div>

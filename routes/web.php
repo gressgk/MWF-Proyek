@@ -170,6 +170,7 @@ Route::prefix('admin')->middleware(['CekRole:admin'])->name('admin.')->group(fun
     Route::get('approve-campaign', [ApproveCampaignController::class, 'index'])->name('approve-campaign');
     Route::put('approve-campaign/{campaign}/approve', [ApproveCampaignController::class, 'approve']);
     Route::put('approve-campaign/{campaign}/reject', [ApproveCampaignController::class, 'reject']);
+    Route::get('approve-campaign/{campaign}/preview', [ApproveCampaignController::class, 'show'])->name('approve-campaign.preview');
 
     Route::get('kategori', [KategoriController::class, 'index'])->name('kategori');
     Route::post('kategori/campaign', [KategoriController::class, 'storeCampaignKategori']);

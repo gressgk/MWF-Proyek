@@ -56,7 +56,9 @@ class CampaignController extends Controller
 
         $campaign->load([
             'Penerima.PenerimaProfile',
-            'Reports.Photos',
+            'Category',
+            'Donations',
+            'Reports' => fn ($query) => $query->oldest()->with('Photos'),
         ]);
 
         $pdf = Pdf::loadView('donatur.laporan-pdf', compact('campaign'))
