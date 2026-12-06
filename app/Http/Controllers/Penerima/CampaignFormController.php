@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Penerima;
 use App\Http\Controllers\Controller;
 use App\Models\Category;
 use App\Models\Campaign;
+use App\Services\ShippingQuoteService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -13,6 +14,10 @@ use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
 class CampaignFormController extends Controller
 {
+    public function __construct(
+        private ShippingQuoteService $quoteService
+    ) {}
+
     // Display create campaign form
     public function index()
     {
@@ -20,10 +25,16 @@ class CampaignFormController extends Controller
 
         // No campaign selected when creating a new campaign
         $campaign = null;
+        $shippingEnabled = $this->quoteService->isShippingEnabled();
+        $shippingSchemaReady = $this->quoteService->hasCampaignDestinationSchema();
+        $shippingLocationUrl = route('mitra.campaign.shipping.locations');
 
         return view('penerima.campaign-form', compact(
             'kategoriList',
-            'campaign'
+            'campaign',
+            'shippingEnabled',
+            'shippingSchemaReady',
+            'shippingLocationUrl'
         ));
     }
 
@@ -63,7 +74,43 @@ class CampaignFormController extends Controller
             'tanggal_selesai' => 'required|date|after_or_equal:tanggal_mulai',
 
             'foto_sampul' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+            'shipping_destination_token' => 'nullable|string|size:64',
         ]);
+
+        $destinationAttributes = [];
+        $schemaReady = $this->quoteService->hasCampaignDestinationSchema();
+        $acceptsGoods = in_array($validated['tipe_bantuan'], ['barang', 'keduanya'], true);
+
+        if ($acceptsGoods && $request->filled('shipping_destination_token')) {
+            if (!$schemaReady) {
+                return back()
+                    ->withErrors(['shipping_destination_token' => 'Skema tujuan pengiriman campaign belum tersedia.'])
+                    ->withInput($request->except('shipping_destination_token'));
+            }
+
+            $resolvedDestination = $this->quoteService->resolveLocationSelectionToken(
+                (string) $request->input('shipping_destination_token'),
+                $user,
+                ShippingQuoteService::PURPOSE_CAMPAIGN_CREATE,
+                null
+            );
+
+            if ($resolvedDestination === null) {
+                return back()
+                    ->withErrors(['shipping_destination_token' => 'Pilihan tujuan pengiriman tidak valid atau sudah kedaluwarsa.'])
+                    ->withInput($request->except('shipping_destination_token'));
+            }
+
+            $destinationAttributes = [
+                'shipping_destination_id' => $resolvedDestination['destination_id'],
+                'shipping_destination_label' => $resolvedDestination['label'],
+            ];
+        } elseif ($schemaReady) {
+            $destinationAttributes = [
+                'shipping_destination_id' => null,
+                'shipping_destination_label' => null,
+            ];
+        }
 
         // Generate unique slug
         $slug = $this->generateUniqueSlug($validated['judul']);
@@ -84,7 +131,7 @@ class CampaignFormController extends Controller
             $validated['target_nominal'] = null;
         }
 
-        $campaign = Campaign::create([
+        $campaign = Campaign::create(array_merge([
             'user_id' => $user->id,
             'category_id' => $validated['category_id'],
             'kategori_lainnya' => $validated['kategori_lainnya'] ?? null,
@@ -110,7 +157,7 @@ class CampaignFormController extends Controller
             'terkumpul_barang' => 0,
 
             'status' => 'pending_approval',
-        ]);
+        ], $destinationAttributes));
 
         // Generate QR code for this campaign
         $campaignUrl = route('donatur.campaign.show', $campaign->slug);
@@ -144,10 +191,16 @@ class CampaignFormController extends Controller
         abort_unless((int) $campaign->user_id === (int) $user->id, 403);
 
         $kategoriList = Category::orderBy('nama')->get();
+        $shippingEnabled = $this->quoteService->isShippingEnabled();
+        $shippingSchemaReady = $this->quoteService->hasCampaignDestinationSchema();
+        $shippingLocationUrl = route('mitra.campaign.edit.shipping.locations', $campaign->id);
 
         return view('penerima.campaign-form', compact(
             'kategoriList',
-            'campaign'
+            'campaign',
+            'shippingEnabled',
+            'shippingSchemaReady',
+            'shippingLocationUrl'
         ));
     }
 
@@ -189,7 +242,51 @@ class CampaignFormController extends Controller
             'tanggal_selesai' => 'required|date|after_or_equal:tanggal_mulai',
 
             'foto_sampul' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+            'shipping_destination_token' => 'nullable|string|size:64',
+            'clear_shipping_destination' => 'nullable|boolean',
         ]);
+
+        $destinationAttributes = [];
+        $schemaReady = $this->quoteService->hasCampaignDestinationSchema();
+        $acceptsGoods = in_array($validated['tipe_bantuan'], ['barang', 'keduanya'], true);
+
+        if (!$acceptsGoods) {
+            if ($schemaReady) {
+                $destinationAttributes = [
+                    'shipping_destination_id' => null,
+                    'shipping_destination_label' => null,
+                ];
+            }
+        } elseif ($request->filled('shipping_destination_token')) {
+            if (!$schemaReady) {
+                return back()
+                    ->withErrors(['shipping_destination_token' => 'Skema tujuan pengiriman campaign belum tersedia.'])
+                    ->withInput($request->except('shipping_destination_token'));
+            }
+
+            $resolvedDestination = $this->quoteService->resolveLocationSelectionToken(
+                (string) $request->input('shipping_destination_token'),
+                $user,
+                ShippingQuoteService::PURPOSE_CAMPAIGN_EDIT,
+                (int) $campaign->id
+            );
+
+            if ($resolvedDestination === null) {
+                return back()
+                    ->withErrors(['shipping_destination_token' => 'Pilihan tujuan pengiriman tidak valid atau sudah kedaluwarsa.'])
+                    ->withInput($request->except('shipping_destination_token'));
+            }
+
+            $destinationAttributes = [
+                'shipping_destination_id' => $resolvedDestination['destination_id'],
+                'shipping_destination_label' => $resolvedDestination['label'],
+            ];
+        } elseif ($request->boolean('clear_shipping_destination') && $schemaReady) {
+            $destinationAttributes = [
+                'shipping_destination_id' => null,
+                'shipping_destination_label' => null,
+            ];
+        }
 
         // Generate a new slug only when the title changes
         $slug = $campaign->slug;
@@ -218,7 +315,7 @@ class CampaignFormController extends Controller
             $validated['target_nominal'] = null;
         }
 
-        $campaign->update([
+        $campaign->update(array_merge([
             'category_id' => $validated['category_id'],
             'kategori_lainnya' => $validated['kategori_lainnya'] ?? null,
 
@@ -246,7 +343,7 @@ class CampaignFormController extends Controller
                 : $campaign->status,
 
             'alasan_ditolak' => null,
-        ]);
+        ], $destinationAttributes));
 
         // Delete the old photo only after the database update succeeds
         if ($request->hasFile('foto_sampul') && $oldFotoPath) {

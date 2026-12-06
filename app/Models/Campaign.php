@@ -21,6 +21,8 @@ class Campaign extends Model
         'terkumpul_nominal',
         'target_barang',
         'satuan_barang',
+        'shipping_destination_id',
+        'shipping_destination_label',
         'terkumpul_barang',
         'urgensi',
         'tanggal_mulai',
@@ -29,6 +31,10 @@ class Campaign extends Model
         'qr_code_path',
         'status',
         'alasan_ditolak',
+    ];
+
+    protected $casts = [
+        'shipping_destination_id' => 'integer',
     ];
 
     // relasi

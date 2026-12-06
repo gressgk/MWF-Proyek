@@ -37,6 +37,8 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->convertEmptyStringsToNull(except: [$isMidtransWebhook]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->dontFlash(['recipient_phone_last5']);
+
         $exceptions->shouldRenderJsonWhen(
             fn(Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
@@ -46,6 +48,6 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->render(function (\Illuminate\Http\Exceptions\PostTooLargeException $e, Request $request) {
             return back()
                 ->withErrors(['foto_barang' => 'Ukuran file yang diupload terlalu besar. Maksimal 2MB.'])
-                ->withInput();
+                ->withInput($request->except(['recipient_phone_last5', 'shipping_quote_token', 'origin_selection_token']));
         });
     })->create();
