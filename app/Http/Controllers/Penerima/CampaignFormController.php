@@ -162,20 +162,20 @@ class CampaignFormController extends Controller
         // Generate QR code for this campaign
         $campaignUrl = route('donatur.campaign.show', $campaign->slug);
 
-        $qrCodePath = 'campaigns/qrcodes/' . $campaign->slug . '.svg';
+        // $qrCodePath = 'campaigns/qrcodes/' . $campaign->slug . '.svg';
 
-        Storage::disk('public')->put(
-            $qrCodePath,
-            QrCode::format('svg')
-                ->size(300)
-                ->margin(2)
-                ->generate($campaignUrl)
-        );
+        // Storage::disk('public')->put(
+        //     $qrCodePath,
+        //     QrCode::format('svg')
+        //         ->size(300)
+        //         ->margin(2)
+        //         ->generate($campaignUrl)
+        // );
 
-        // Save QR code path
-        $campaign->update([
-            'qr_code_path' => $qrCodePath,
-        ]);
+        // // Save QR code path
+        // $campaign->update([
+        //     'qr_code_path' => $qrCodePath,
+        // ]);
 
         return redirect()
             ->route('mitra.campaign.index')

@@ -15,7 +15,7 @@
             <table class="table align-middle mb-0">
                 <thead>
                     <tr class="text-secondary small text-uppercase">
-                        <th>Judul</th>
+                        <th>Campaign</th>
                         <th>Tipe Bantuan</th>
                         <th>Urgensi</th>
                         <th>Status</th>
@@ -26,7 +26,23 @@
                 <tbody>
                     @forelse ($campaigns as $campaign)
                         <tr>
-                            <td class="fw-semibold">{{ $campaign->judul }}</td>
+                            {{-- Foto sampul + judul --}}
+                            <td>
+                                <div class="d-flex align-items-center gap-3">
+                                    @if ($campaign->foto_sampul)
+                                        <img src="{{ asset('storage/' . $campaign->foto_sampul) }}"
+                                            alt="Foto {{ $campaign->judul }}" width="64" height="64"
+                                            class="rounded-3 flex-shrink-0" style="object-fit: cover;">
+                                    @else
+                                        <div class="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0"
+                                            style="width: 64px; height: 64px; background: linear-gradient(135deg, #FBDCD3, #FDEFD9);">
+                                            <i class="bi bi-heart-fill text-white"></i>
+                                        </div>
+                                    @endif
+
+                                    <span class="fw-semibold">{{ $campaign->judul }}</span>
+                                </div>
+                            </td>
 
                             <td class="text-capitalize">{{ $campaign->tipe_bantuan }}</td>
 
@@ -69,8 +85,12 @@
                                             Download
                                         </a>
                                     </div>
+                                @elseif ($campaign->status === 'ditolak')
+                                    <span class="small text-secondary">-</span>
                                 @else
-                                    <span class="text-secondary small">Belum tersedia</span>
+                                    <p class="small text-secondary mb-0">
+                                        QR code tersedia setelah campaign disetujui admin.
+                                    </p>
                                 @endif
                             </td>
 
@@ -96,7 +116,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="5" class="text-center text-secondary py-4">Belum ada campaign. Yuk buat campaign
+                            <td colspan="6" class="text-center text-secondary py-4">Belum ada campaign. Yuk buat campaign
                                 pertamamu.</td>
                         </tr>
                     @endforelse

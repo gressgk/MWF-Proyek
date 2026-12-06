@@ -97,8 +97,8 @@
                     </div>
 
                     <div class="col-md-6 mb-3">
-                        <label class="form-label fw-semibold">Satuan</label>
-                        <input type="text" name="satuan_barang" class="form-control" placeholder="pcs / paket / dus"
+                        <label class="form-label fw-semibold">Bentuk Barang</label>
+                        <input type="text" name="satuan_barang" class="form-control" placeholder="lusin bolpen/ball baju"
                             value="{{ old('satuan_barang', $campaign->satuan_barang ?? '') }}">
                     </div>
                 </div>
@@ -174,12 +174,12 @@
                 <div class="col-md-4 mb-3">
                     <label class="form-label fw-semibold">Tanggal Mulai</label>
                     <input type="date" name="tanggal_mulai" class="form-control"
-                        value="{{ old('tanggal_mulai', $campaign->tanggal_mulai ?? '') }}" required>
+                        value="{{ old('tanggal_mulai', ($campaign ?? null)?->tanggal_mulai?->format('Y-m-d') ?? '') }}" required>
                 </div>
                 <div class="col-md-4 mb-3">
                     <label class="form-label fw-semibold">Tanggal Selesai</label>
                     <input type="date" name="tanggal_selesai" class="form-control"
-                        value="{{ old('tanggal_selesai', $campaign->tanggal_selesai ?? '') }}" required>
+                        value="{{ old('tanggal_selesai', ($campaign ?? null)?->tanggal_selesai?->format('Y-m-d') ?? '') }}" required>
                 </div>
             </div>
 

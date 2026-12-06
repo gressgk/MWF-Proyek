@@ -47,6 +47,13 @@ class DashboardController extends Controller
             ];
         });
 
+        // Outstanding transactions are counts, never mixed into verified money totals.
+        $jumlahDonasiUangPending = Donation::where('jenis', 'uang')
+            ->where('status', 'menunggu_pembayaran')->count();
+        $jumlahDonasiUangGagal = Donation::where('jenis', 'uang')
+            ->where('status', 'gagal')->count();
+        $jumlahDonasiBarangMenunggu = Donation::where('jenis', 'barang')
+            ->where('status', 'menunggu_konfirmasi')->count();
         $maksGrafik = max(1, (float) $donasiPerBulan->max('total'));
 
         return view('admin.dashboard', compact(
@@ -57,6 +64,9 @@ class DashboardController extends Controller
             'totalCampaignPending',
             'donasiPerBulan',
             'maksGrafik',
+            'jumlahDonasiUangPending',
+            'jumlahDonasiUangGagal',
+            'jumlahDonasiBarangMenunggu',
         ));
     }
 }

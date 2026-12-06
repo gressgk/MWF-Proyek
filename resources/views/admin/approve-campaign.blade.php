@@ -3,7 +3,12 @@
 @section('judul', 'Approve Campaign')
 
 @section('konten')
-
+    @if (session('success'))
+        <div class="alert alert-success small py-2">{{ session('success') }}</div>
+    @endif
+    @if (session('error'))
+        <div class="alert alert-danger small py-2">{{ session('error') }}</div>
+    @endif
     <h5 class="fw-bold mb-4">Campaign Menunggu Persetujuan</h5>
 
     <div class="row g-3">
@@ -29,10 +34,8 @@
                         </form>
                         <button class="btn btn-sm btn-outline-danger" data-bs-toggle="modal"
                             data-bs-target="#rejectC{{ $campaign->id }}">Reject</button>
-                        <a href="{{ route('donatur.campaign.show', $campaign->slug) }}" target="_blank"
-                            class="btn btn-sm btn-light border">
-                            Preview
-                        </a>
+                        <a href="{{ route('admin.approve-campaign.preview', $campaign) }}"
+                            class="btn btn-sm btn-light border">Preview</a>
                     </div>
                 </div>
             </div>

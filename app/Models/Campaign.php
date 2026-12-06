@@ -9,6 +9,7 @@ class Campaign extends Model
 {
     use SoftDeletes;
 
+
     protected $fillable = [
         'user_id',
         'category_id',
@@ -35,8 +36,9 @@ class Campaign extends Model
 
     protected $casts = [
         'shipping_destination_id' => 'integer',
+        'tanggal_mulai' => 'date',
+        'tanggal_selesai' => 'date',
     ];
-
     // relasi
     public function Penerima()
     {

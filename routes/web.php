@@ -125,8 +125,8 @@ Route::prefix('donatur')->middleware(['CekRole:donatur'])->name('donatur.')->gro
     Route::post('subscriptions/{subscription}/cancel', [SubscriptionManagementController::class, 'cancel'])->name('subscriptions.cancel');
     Route::post('subscriptions/{subscription}/reconcile', [SubscriptionManagementController::class, 'reconcile'])->name('subscriptions.reconcile');
     Route::put('settings', [DonaturSettingsController::class, 'update']);
-    Route::put('settings/password', [DonaturSettingsController::class, 'gantiPassword'])
-        ->name('settings.password');
+    Route::put('settings/password', [DonaturSettingsController::class, 'gantiPassword'])->name('settings.password');
+    Route::put('settings/preferensi', [DonaturSettingsController::class, 'simpanPreferensi'])->name('settings.preferensi');
     Route::put('settings/donasi-rutin/{donation}/pause', [DonaturSettingsController::class, 'pauseRutin']);
     Route::delete('settings/donasi-rutin/{donation}', [DonaturSettingsController::class, 'batalkanRutin']);
 });
@@ -183,6 +183,7 @@ Route::prefix('admin')->middleware(['CekRole:admin'])->name('admin.')->group(fun
     Route::get('approve-campaign', [ApproveCampaignController::class, 'index'])->name('approve-campaign');
     Route::put('approve-campaign/{campaign}/approve', [ApproveCampaignController::class, 'approve']);
     Route::put('approve-campaign/{campaign}/reject', [ApproveCampaignController::class, 'reject']);
+    Route::get('approve-campaign/{campaign}/preview', [ApproveCampaignController::class, 'show'])->name('approve-campaign.preview');
 
     Route::get('kategori', [KategoriController::class, 'index'])->name('kategori');
     Route::post('kategori/campaign', [KategoriController::class, 'storeCampaignKategori']);
@@ -193,9 +194,12 @@ Route::prefix('admin')->middleware(['CekRole:admin'])->name('admin.')->group(fun
     Route::put('kategori/barang/{itemCategory}', [KategoriController::class, 'updateItemKategori']);
     Route::delete('kategori/barang/{itemCategory}', [KategoriController::class, 'destroyItemKategori']);
     Route::get('monitoring-donasi', [MonitoringDonasiController::class, 'index'])->name('monitoring-donasi');
+    Route::get('monitoring-donasi/export', [\App\Http\Controllers\Admin\MonitoringExportController::class, 'export'])->name('monitoring-donasi.export');
 
     Route::get('user', [AdminUserController::class, 'index'])->name('user');
-    Route::delete('user/{user}', [AdminUserController::class, 'suspend']);
+    Route::delete('user/{user}', [AdminUserController::class, 'suspend'])->name('user.suspend');
+    Route::patch('user/{id}/restore', [AdminUserController::class, 'restore'])->name('user.restore');
+    Route::get('user/{id}/aktivitas', [AdminUserController::class, 'aktivitas'])->name('user.aktivitas');
 
     Route::get('broadcast', [BroadcastController::class, 'index'])->name('broadcast');
     Route::post('broadcast', [BroadcastController::class, 'store']);

@@ -12,6 +12,9 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Facades\Gate;
 use App\Models\Subscription;
 use App\Policies\SubscriptionPolicy;
+use App\Events\DonationPaymentVerified;
+use App\Services\PaymentConfirmationListener;
+use Illuminate\Support\Facades\Event;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -24,6 +27,10 @@ class AppServiceProvider extends ServiceProvider
     {
         Paginator::useBootstrapFive();
         Gate::policy(Subscription::class, SubscriptionPolicy::class);
+        Event::listen(
+            DonationPaymentVerified::class,
+            [PaymentConfirmationListener::class, 'handle']
+        );
 
         RateLimiter::for('shipping-locations', function (Request $request) {
             $perMinute = max(1, (int) config('services.rajaongkir.throttle.location_per_minute', 20));

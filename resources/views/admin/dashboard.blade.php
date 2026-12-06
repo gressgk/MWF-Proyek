@@ -35,6 +35,34 @@
         </div>
     </div>
 
+    {{-- Dashboard: Perlu Ditindaklanjuti --}}
+    <div class="wc-card p-4 mb-3">
+        <h6 class="fw-bold mb-3">Ringkasan Transaksi yang Perlu Ditindaklanjuti</h6>
+        <div class="row g-3">
+            <div class="col-md-4">
+                <div class="border rounded p-3 h-100">
+                    <div class="small text-secondary">Donasi Uang Menunggu Pembayaran</div>
+                    <div class="fw-bold fs-4">{{ $jumlahDonasiUangPending }}</div>
+                    <a class="small" href="{{ route('admin.monitoring-donasi', ['jenis' => 'uang', 'status' => 'menunggu_pembayaran']) }}">Lihat transaksi</a>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="border rounded p-3 h-100">
+                    <div class="small text-secondary">Donasi Uang Gagal</div>
+                    <div class="fw-bold fs-4">{{ $jumlahDonasiUangGagal }}</div>
+                    <a class="small" href="{{ route('admin.monitoring-donasi', ['jenis' => 'uang', 'status' => 'gagal']) }}">Lihat transaksi</a>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="border rounded p-3 h-100">
+                    <div class="small text-secondary">Donasi Barang Menunggu Konfirmasi</div>
+                    <div class="fw-bold fs-4">{{ $jumlahDonasiBarangMenunggu }}</div>
+                    <a class="small" href="{{ route('admin.monitoring-donasi', ['jenis' => 'barang', 'status' => 'menunggu_konfirmasi']) }}">Lihat transaksi</a>
+                </div>
+            </div>
+        </div>
+        <p class="small text-secondary mb-0 mt-3">Angka di atas adalah jumlah transaksi, bukan uang yang berhasil diterima.</p>
+    </div>
     <div class="wc-card p-4">
         <h6 class="fw-bold mb-1">Grafik Donasi Uang per Bulan</h6>
         <p class="small text-secondary mb-3">12 bulan terakhir, hanya transaksi terverifikasi</p>

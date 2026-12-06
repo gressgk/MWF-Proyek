@@ -144,14 +144,28 @@
                             } elseif ($localStatus === 'active' && in_array($mgmtState, [null, 'active'], true)) {
                                 $uiLabel = 'Aktif';
                                 $badgeClass = 'wc-badge wc-badge-terjadwal';
-                                $actions = in_array($schedStatus, ['past_awaiting_refresh', 'stale_preserved', 'awaiting_verification'], true)
+                                $actions = in_array(
+                                    $schedStatus,
+                                    ['past_awaiting_refresh', 'stale_preserved', 'awaiting_verification'],
+                                    true,
+                                )
                                     ? ['reconcile', 'pause', 'cancel']
                                     : ['pause', 'cancel'];
-                                if ($schedStatus === 'confirmed' && !empty($sched['is_displayable_upcoming']) && !empty($sched['display_wib'])) {
+                                if (
+                                    $schedStatus === 'confirmed' &&
+                                    !empty($sched['is_displayable_upcoming']) &&
+                                    !empty($sched['display_wib'])
+                                ) {
                                     $scheduleText = 'Jadwal terakhir tercatat: ' . $sched['display_wib'];
                                 } elseif ($schedStatus === 'historical_unverified') {
                                     $scheduleText = 'Jadwal berikutnya belum terverifikasi.';
-                                } elseif (in_array($schedStatus, ['past_awaiting_refresh', 'stale_preserved', 'awaiting_verification'], true)) {
+                                } elseif (
+                                    in_array(
+                                        $schedStatus,
+                                        ['past_awaiting_refresh', 'stale_preserved', 'awaiting_verification'],
+                                        true,
+                                    )
+                                ) {
                                     $scheduleText = 'Jadwal menunggu verifikasi.';
                                 } else {
                                     $scheduleText = 'Jadwal belum dapat dipastikan.';
@@ -171,7 +185,8 @@
                         <div class="wc-sub-item border-bottom pb-3 mb-3" data-subscription-id="{{ $item['id'] }}">
                             <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
                                 <p class="fw-semibold mb-0">{{ $item['campaign_title'] }}</p>
-                                <span class="{{ $badgeClass }} text-nowrap" data-role="status-badge">{{ $uiLabel }}</span>
+                                <span class="{{ $badgeClass }} text-nowrap"
+                                    data-role="status-badge">{{ $uiLabel }}</span>
                             </div>
                             <p class="small text-secondary mb-1">
                                 {{ $item['nominal_formatted'] }} &middot; {{ $item['frequency_label'] }}
@@ -179,28 +194,37 @@
                             <p class="small text-secondary mb-2" data-role="schedule-text">{{ $scheduleText }}</p>
 
                             @if ($opInProgress)
-                                <p class="small wc-notice-warning mb-2" data-role="guard-notice">Operasi lain sedang diproses di server. Gunakan Muat Ulang untuk memeriksa kembali.</p>
+                                <p class="small wc-notice-warning mb-2" data-role="guard-notice">Operasi lain sedang
+                                    diproses di server. Gunakan Muat Ulang untuk memeriksa kembali.</p>
                             @endif
 
                             @if (!empty($actions))
                                 <div class="d-flex flex-wrap gap-2" data-role="actions">
                                     @if (in_array('pause', $actions, true))
-                                        <button type="button" class="btn btn-sm wc-btn-outline" data-sub-action="pause" data-subscription-id="{{ $item['id'] }}" @if($opInProgress) disabled @endif>
+                                        <button type="button" class="btn btn-sm wc-btn-outline" data-sub-action="pause"
+                                            data-subscription-id="{{ $item['id'] }}"
+                                            @if ($opInProgress) disabled @endif>
                                             Jeda
                                         </button>
                                     @endif
                                     @if (in_array('resume', $actions, true))
-                                        <button type="button" class="btn btn-sm wc-btn-primary" data-sub-action="resume" data-subscription-id="{{ $item['id'] }}" @if($opInProgress) disabled @endif>
+                                        <button type="button" class="btn btn-sm wc-btn-primary" data-sub-action="resume"
+                                            data-subscription-id="{{ $item['id'] }}"
+                                            @if ($opInProgress) disabled @endif>
                                             Lanjutkan
                                         </button>
                                     @endif
                                     @if (in_array('reconcile', $actions, true))
-                                        <button type="button" class="btn btn-sm wc-btn-outline" data-sub-action="reconcile" data-subscription-id="{{ $item['id'] }}" @if($opInProgress) disabled @endif>
+                                        <button type="button" class="btn btn-sm wc-btn-outline"
+                                            data-sub-action="reconcile" data-subscription-id="{{ $item['id'] }}"
+                                            @if ($opInProgress) disabled @endif>
                                             Periksa Status
                                         </button>
                                     @endif
                                     @if (in_array('cancel', $actions, true))
-                                        <button type="button" class="btn btn-sm wc-btn-danger-outline" data-sub-action="cancel" data-subscription-id="{{ $item['id'] }}" @if($opInProgress) disabled @endif>
+                                        <button type="button" class="btn btn-sm wc-btn-danger-outline"
+                                            data-sub-action="cancel" data-subscription-id="{{ $item['id'] }}"
+                                            @if ($opInProgress) disabled @endif>
                                             Batalkan
                                         </button>
                                     @endif
@@ -213,21 +237,54 @@
                 </div>
             </div>
 
+
             <div class="wc-card p-4">
                 <h6 class="fw-bold mb-3">Preferensi Notifikasi</h6>
-                <div class="form-check form-switch mb-2">
-                    <input class="form-check-input" type="checkbox" checked>
-                    <label class="form-check-label small">Email saat status donasi berubah</label>
-                </div>
-                <div class="form-check form-switch">
-                    <input class="form-check-input" type="checkbox" checked>
-                    <label class="form-check-label small">Email pengingat donasi rutin</label>
-                </div>
+
+                <form method="POST" action="{{ route('donatur.settings.preferensi') }}">
+                    @csrf
+                    @method('PUT')
+
+                    <div class="form-check form-switch mb-3">
+                        <input type="hidden" name="email_status_donasi" value="0">
+
+                        <input class="form-check-input" type="checkbox" id="email_status_donasi"
+                            name="email_status_donasi" value="1"
+                            {{ old('email_status_donasi', $preferensi->email_status_donasi ?? 1) ? 'checked' : '' }}>
+
+                        <label class="form-check-label small" for="email_status_donasi">
+                            Email saat status donasi berubah
+                        </label>
+                    </div>
+
+                    <div class="form-check form-switch mb-3">
+                        <input type="hidden" name="email_reminder_rutin" value="0">
+
+                        <input class="form-check-input" type="checkbox" id="email_reminder_rutin"
+                            name="email_reminder_rutin" value="1"
+                            {{ old('email_reminder_rutin', $preferensi->email_reminder_rutin ?? 1) ? 'checked' : '' }}>
+
+                        <label class="form-check-label small" for="email_reminder_rutin">
+                            Email pengingat donasi rutin
+                        </label>
+                    </div>
+
+                    <p class="small text-secondary">
+                        Email konfirmasi pembayaran berhasil tetap dikirim
+                        sebagai pemberitahuan transaksi.
+                    </p>
+
+                    <button type="submit" class="wc-btn-primary">
+                        Simpan Preferensi
+                    </button>
+                </form>
             </div>
+
         </div>
     </div>
 
-    <div class="modal fade" id="subscriptionConfirmModal" tabindex="-1" aria-labelledby="subscriptionConfirmTitle" aria-describedby="subscriptionConfirmBody" aria-hidden="true">
+    <div class="modal fade" id="subscriptionConfirmModal" tabindex="-1" aria-labelledby="subscriptionConfirmTitle"
+        aria-describedby="subscriptionConfirmBody" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content rounded-4 p-3">
                 <div class="modal-header border-0">
@@ -239,7 +296,8 @@
                     <p class="small text-secondary mb-0" id="subscriptionConfirmContext"></p>
                 </div>
                 <div class="modal-footer border-0">
-                    <button type="button" class="wc-btn-outline" data-bs-dismiss="modal" id="subscriptionConfirmCancelBtn">Kembali</button>
+                    <button type="button" class="wc-btn-outline" data-bs-dismiss="modal"
+                        id="subscriptionConfirmCancelBtn">Kembali</button>
                     <button type="button" class="wc-btn-primary" id="subscriptionConfirmProceedBtn">Konfirmasi</button>
                 </div>
             </div>
