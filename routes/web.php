@@ -181,6 +181,7 @@ Route::prefix('admin')->middleware(['CekRole:admin'])->name('admin.')->group(fun
     Route::put('kategori/barang/{itemCategory}', [KategoriController::class, 'updateItemKategori']);
     Route::delete('kategori/barang/{itemCategory}', [KategoriController::class, 'destroyItemKategori']);
     Route::get('monitoring-donasi', [MonitoringDonasiController::class, 'index'])->name('monitoring-donasi');
+    Route::get('monitoring-donasi/export', [\App\Http\Controllers\Admin\MonitoringExportController::class, 'export'])->name('monitoring-donasi.export');
 
     Route::get('user', [AdminUserController::class, 'index'])->name('user');
     Route::delete('user/{user}', [AdminUserController::class, 'suspend'])->name('user.suspend');
