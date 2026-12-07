@@ -1,6 +1,7 @@
 <?php
 
 use App\Events\DonationPaymentVerified;
+use App\Jobs\SendWeCareNotification;
 use App\Models\Campaign;
 use App\Models\Donation;
 use App\Models\ItemCategory;
@@ -1574,7 +1575,7 @@ test('Group I: excludes pre-existing verified donations, manual CRUD, goods acce
 // GROUP J — NO UNAUTHORIZED SIDE EFFECTS
 // ============================================================
 
-test('Group J: performs zero email, notification, queue, scheduler, ledger, or preference operations and preserves E6-B reminder eligibility', function () {
+test('Group J: triggers integrated PaymentConfirmationListener ledger and notifications queue without direct delivery or preference side effects and preserves E6-B reminder eligibility', function () {
     Mail::fake();
     Notification::fake();
     Queue::fake();
@@ -1596,32 +1597,82 @@ test('Group J: performs zero email, notification, queue, scheduler, ledger, or p
         $events[] = $e;
     });
 
+    $webhookPayload = e6c_webhookPayload([
+        'order_id' => $donation->order_id,
+        'gross_amount' => '50000.00',
+    ]);
+
     DB::flushQueryLog();
     DB::enableQueryLog();
 
-    $this->postJson(route('midtrans.webhook'), e6c_webhookPayload([
-        'order_id' => $donation->order_id,
-        'gross_amount' => '50000.00',
-    ]))->assertOk();
+    $this->postJson(route('midtrans.webhook'), $webhookPayload)->assertOk();
 
     $queries = DB::getQueryLog();
     DB::disableQueryLog();
 
-    // Ensure query log capture is non-vacuous
+    // Ensure query log capture is non-vacuous and permit only expected notification_dispatches ledger SQL
     expect(count($queries))->toBeGreaterThan(0);
+    $dispatchSqlCount = 0;
     foreach ($queries as $q) {
         $upper = strtoupper($q['query']);
-        expect($upper)->not->toContain('NOTIFICATION_DISPATCHES');
         expect($upper)->not->toContain('NOTIFICATION_PREFERENCES');
-        expect($upper)->not->toContain('JOBS');
+        expect($upper)->not->toMatch('/\bJOBS\b/');
+        if (str_contains($upper, 'NOTIFICATION_DISPATCHES')) {
+            $dispatchSqlCount++;
+            expect($upper)->toMatch('/^(INSERT IGNORE INTO|UPDATE)\s+`?NOTIFICATION_DISPATCHES`?\b/');
+        }
     }
+    expect($dispatchSqlCount)->toBe(2);
 
+    $donation->refresh();
+    $campaign->refresh();
+    expect($donation->status)->toBe('terverifikasi');
+    expect((float) $campaign->terkumpul_nominal)->toBe(50000.0);
     expect($events)->toHaveCount(1);
+
+    $event = $events[0];
+    $expectedEventKey = DonationPaymentVerified::buildEventKey($donation->id);
+    expect($event->eventKey)->toBe($expectedEventKey);
+
+    $dispatchRows = DB::table('notification_dispatches')
+        ->where('identity', $expectedEventKey)
+        ->get();
+    expect($dispatchRows)->toHaveCount(1);
+    expect(DB::table('notification_dispatches')->count())->toBe(1);
+    expect(DB::table('notification_preferences')->where('user_id', $donor->id)->count())->toBe(0);
+
+    $dispatchRow = $dispatchRows->first();
+    expect($dispatchRow->type)->toBe('payment_confirmation');
+    expect((int) $dispatchRow->user_id)->toBe($donor->id);
+    expect($dispatchRow->status)->toBe('pending');
+    expect((int) $dispatchRow->queue_attempts)->toBe(1);
+    $decodedPayload = json_decode((string) $dispatchRow->payload, true, 512, JSON_THROW_ON_ERROR);
+    $expectedPayload = $event->toPayload();
+    ksort($decodedPayload);
+    ksort($expectedPayload);
+    expect($decodedPayload)->toBe($expectedPayload);
+
+    Queue::assertPushed(SendWeCareNotification::class, 1);
+    Queue::assertPushedOn(
+        'notifications',
+        SendWeCareNotification::class,
+        fn (SendWeCareNotification $job): bool => $job->identity === $expectedEventKey
+    );
+    expect(Queue::pushedJobs())->toHaveCount(1);
+
     Http::assertNothingSent();
     Mail::assertNothingSent();
     Mail::assertNothingQueued();
     Notification::assertNothingSent();
-    Queue::assertNothingPushed();
+
+    // Duplicate webhook must remain strictly idempotent across financial credit, event, ledger, and queue
+    $this->postJson(route('midtrans.webhook'), $webhookPayload)->assertOk();
+    $campaign->refresh();
+    expect((float) $campaign->terkumpul_nominal)->toBe(50000.0);
+    expect($events)->toHaveCount(1);
+    expect(DB::table('notification_dispatches')->where('identity', $expectedEventKey)->count())->toBe(1);
+    Queue::assertPushed(SendWeCareNotification::class, 1);
+    expect(Queue::pushedJobs())->toHaveCount(1);
 
     // Verify E6-B RecurringReminderEligibilityService remains completely unaffected
     $evalTime = CarbonImmutable::parse('2026-12-05T01:00:00Z');

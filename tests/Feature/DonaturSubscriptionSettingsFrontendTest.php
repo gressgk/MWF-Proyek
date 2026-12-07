@@ -357,7 +357,8 @@ test('E5.3 F52.4: management API and settings page expose operation_in_progress 
     expect($html)->not->toContain($guardUuid);
     expect($html)->not->toContain('expired-uuid-secret');
     expect($html)->not->toContain('secret-guard-tok-1');
-    $pageRes->assertSee('Operasi lain sedang diproses di server');
+    $normalizedHtml = preg_replace('/\s+/u', ' ', $html);
+    expect($normalizedHtml)->toContain('Operasi lain sedang diproses di server');
 
     // 2. Management JSON list reports operation_in_progress respecting 5-min lease
     $listRes = $this->actingAs($donatur)->getJson(route('donatur.subscriptions.index'));
