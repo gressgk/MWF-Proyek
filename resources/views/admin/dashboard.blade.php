@@ -3,7 +3,6 @@
 @section('judul', 'Dashboard Admin')
 
 @section('konten')
-
     <div class="row g-3 mb-4">
         <div class="col-md-3">
             <div class="wc-stat-card">
@@ -33,6 +32,18 @@
                 <p class="small text-secondary mb-0">Campaign Aktif / Pending</p>
             </div>
         </div>
+    </div>
+
+    <div class="wc-card p-3 mb-3">
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+            <i class="bi bi-box-seam text-warning fs-4" aria-hidden="true"></i>
+            <div>
+                <div class="small text-secondary">Donasi Barang Terverifikasi</div>
+                <div class="fw-bold fs-4">{{ $jumlahDonasiBarangTerverifikasi }} <span class="small fw-normal">transaksi</span></div>
+            </div>
+            <a class="small ms-auto" href="{{ route('admin.monitoring-donasi', ['jenis' => 'barang']) }}">Lihat seluruh donasi barang</a>
+        </div>
+        <p class="small text-secondary mb-0 mt-2">Jumlah transaksi barang yang sudah dikonfirmasi, bukan penjumlahan paket/pcs dari campaign berbeda.</p>
     </div>
 
     {{-- Dashboard: Perlu Ditindaklanjuti --}}
@@ -81,5 +92,5 @@
             </div>
         </div>
     </div>
-
+    @include('admin.partials.grafik-donasi-barang')
 @endsection
