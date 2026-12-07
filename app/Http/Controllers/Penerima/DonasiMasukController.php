@@ -4,10 +4,13 @@ namespace App\Http\Controllers\Penerima;
 
 use App\Http\Controllers\Controller;
 use App\Models\Donation;
-use Illuminate\Support\Facades\DB;
+use App\Models\User;
+use App\Services\GoodsReceiptService;
 
 class DonasiMasukController extends Controller
 {
+    public function __construct(private GoodsReceiptService $goodsReceiptService) {}
+
     public function index()
     {
         $user = getAuthUser();
@@ -30,21 +33,16 @@ class DonasiMasukController extends Controller
     {
         $this->authorize('konfirmasiDiterima', $donation);
 
-        abort_unless($donation->status === 'menunggu_konfirmasi', 404);
+        $actor = getAuthUser();
+        abort_unless($actor instanceof User, 403);
 
-        DB::transaction(function () use ($donation) {
-            DB::table('campaigns')->where('id', $donation->campaign_id)->lockForUpdate()->first();
+        $result = $this->goodsReceiptService->confirmPhysicalReceipt((int) $donation->getKey(), $actor);
 
-            // Update donation status.
-            $donation->update([
-                'status' => 'terverifikasi',
-                'tanggal_diterima' => now(),
-            ]);
-
-            DB::table('campaigns')
-                ->where('id', $donation->campaign_id)
-                ->increment('terkumpul_barang', $donation->jumlah_barang);
-        });
+        if ($result['outcome'] === 'already_confirmed') {
+            return redirect()
+                ->back()
+                ->with('info', 'Donasi barang ini sudah dikonfirmasi sebelumnya.');
+        }
 
         return redirect()
             ->back()
