@@ -15,6 +15,7 @@
         document.documentElement.setAttribute('data-bs-theme', tema);
     </script>
     <link href="{{ asset('css/wecare.css') }}" rel="stylesheet">
+    @stack('styles')
 </head>
 
 <body>

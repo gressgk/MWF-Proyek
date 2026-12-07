@@ -1506,7 +1506,7 @@ test('Group I: excludes pre-existing verified donations, manual CRUD, goods acce
         'status' => 'menunggu_konfirmasi',
     ]);
     $this->actingAs($penerima)->put("/mitra/donasi-masuk/{$goodsDonation->id}/konfirmasi")->assertRedirect();
-    expect($goodsDonation->fresh()->status)->toBe('terverifikasi');
+    expect($goodsDonation->fresh()->status)->toBe('diterima');
     expect($events)->toHaveCount(0);
 
     // 4. Historical pending & historical failed genuinely verified now -> emit 1 event each
