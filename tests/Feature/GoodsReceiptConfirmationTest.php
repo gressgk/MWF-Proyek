@@ -499,8 +499,8 @@ test('existing recipient dashboard, donatur campaign & riwayat, and admin monito
     $this->actingAs($fxCanonical['donatur'])
         ->get(route('donatur.riwayat'))
         ->assertOk()
-        ->assertSee('Diterima')
-        ->assertSee('Terverifikasi');
+        ->assertSee('Diterima secara fisik')
+        ->assertSee('Diterima (terverifikasi)');
 
     // Admin monitoring supports filtering by status=diterima
     $this->actingAs($fxCanonical['admin'])

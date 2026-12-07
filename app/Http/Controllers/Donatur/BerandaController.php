@@ -19,11 +19,11 @@ class BerandaController extends Controller
             'tipe' => ['nullable', Rule::in(['uang', 'barang', 'keduanya'])],
         ]);
 
-        $filters = array_merge([
-            'cari' => '',
-            'kategori' => '',
-            'tipe' => '',
-        ], $validated);
+        $filters = [
+            'cari' => $validated['cari'] ?? '',
+            'kategori' => $validated['kategori'] ?? '',
+            'tipe' => $validated['tipe'] ?? '',
+        ];
 
         $query = Campaign::query()
             ->with(['Category', 'Penerima'])
