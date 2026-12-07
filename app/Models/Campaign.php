@@ -22,6 +22,8 @@ class Campaign extends Model
         'terkumpul_nominal',
         'target_barang',
         'satuan_barang',
+        'shipping_destination_id',
+        'shipping_destination_label',
         'terkumpul_barang',
         'urgensi',
         'tanggal_mulai',
@@ -33,7 +35,8 @@ class Campaign extends Model
     ];
 
     protected $casts = [
-        'tanggal_mulai'   => 'date',
+        'shipping_destination_id' => 'integer',
+        'tanggal_mulai' => 'date',
         'tanggal_selesai' => 'date',
     ];
     // relasi

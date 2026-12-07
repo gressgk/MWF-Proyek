@@ -1,8 +1,10 @@
 <?php
 
+use App\Console\Commands\PollShipmentTracking;
 use App\Models\User;
 use App\Services\NotificationDispatchService;
 use App\Services\RecurringReminderEligibilityService;
+use Illuminate\Console\Scheduling\Schedule as ConsoleSchedule;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +13,14 @@ use Illuminate\Support\Facades\Schedule;
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
+
+app()->afterResolving(ConsoleSchedule::class, static function (ConsoleSchedule $schedule): void {
+    PollShipmentTracking::registerSchedule($schedule);
+});
+
+if (app()->resolved(ConsoleSchedule::class)) {
+    PollShipmentTracking::registerSchedule(app(ConsoleSchedule::class));
+}
 
 // Reminder H-1 donasi rutin
 Schedule::call(function () {

@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Models\Campaign;
+use App\Models\Category;
+use App\Models\ItemCategory;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Services\SubscriptionScheduleService;
@@ -14,7 +16,24 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\View;
+use Illuminate\Support\MessageBag;
 use Illuminate\Support\ViewErrorBag;
+
+// Force safe testing configuration before bootstrapping Laravel for browser fixtures.
+foreach ([
+    'APP_ENV' => 'testing',
+    'DB_CONNECTION' => 'mysql',
+    'DB_DATABASE' => 'wecare_testing',
+    'DB_URL' => '',
+    'CACHE_STORE' => 'array',
+    'SESSION_DRIVER' => 'array',
+    'RAJAONGKIR_ENABLED' => 'false',
+    'RAJAONGKIR_API_KEY' => '',
+] as $k => $v) {
+    putenv("{$k}={$v}");
+    $_ENV[$k] = $v;
+    $_SERVER[$k] = $v;
+}
 
 require __DIR__ . '/../../vendor/autoload.php';
 $app = require __DIR__ . '/../../bootstrap/app.php';
@@ -34,6 +53,7 @@ Config::set('services.midtrans.client_key', 'TEST_ONLY_CLIENT_KEY_BROWSER');
 Config::set('services.midtrans.is_production', false);
 
 Session::start();
+app('request')->setLaravelSession(Session::driver());
 Session::put('_token', 'e2e-synthetic-csrf-token-001');
 View::share('errors', new ViewErrorBag());
 
@@ -78,6 +98,123 @@ try {
         ];
 
         echo view('donatur.donasi-uang', compact('campaign', 'idempotencyKey', 'e56RetiredError'))->render();
+        exit(0);
+    }
+
+    if (in_array($scenario, [
+        'donasi-barang-shipping',
+        'donasi-barang-no-destination',
+        'donasi-barang-validation-error',
+        'donasi-barang-tracking-enabled',
+        'donasi-barang-tracking-disabled',
+        'donasi-barang-tracking-validation-error',
+    ], true)) {
+        $hasDest = $scenario !== 'donasi-barang-no-destination';
+        $campaign = (new Campaign())->forceFill([
+            'id' => 7101,
+            'judul' => 'Campaign Selimut Sintetis',
+            'slug' => 'campaign-selimut-sintetis',
+            'tipe_bantuan' => 'barang',
+            'satuan_barang' => 'pcs',
+            'status' => 'aktif',
+            'shipping_destination_id' => $hasDest ? 68423 : null,
+            'shipping_destination_label' => $hasDest ? 'BANDUNG WETAN, BANDUNG, JAWA BARAT' : null,
+        ]);
+
+        $itemKategori = collect([
+            (new ItemCategory())->forceFill(['id' => 1, 'nama' => 'Pakaian', 'slug' => 'pakaian']),
+            (new ItemCategory())->forceFill(['id' => 2, 'nama' => 'Selimut', 'slug' => 'selimut']),
+        ]);
+        $couriers = ['JNE', 'J&T Express', 'SiCepat'];
+        $shippingEnabled = true;
+        $shippingSchemaReady = true;
+        $canCollectJneTrackingPhone = in_array($scenario, [
+            'donasi-barang-tracking-enabled',
+            'donasi-barang-tracking-validation-error',
+        ], true);
+        $shippingLocationsUrl = route('donatur.donasi.barang.shipping.locations', $campaign->slug);
+        $shippingQuotesUrl = route('donatur.donasi.barang.shipping.quotes', $campaign->slug);
+
+        if (in_array($scenario, ['donasi-barang-validation-error', 'donasi-barang-tracking-validation-error'], true)) {
+            Session::flashInput([
+                'nama_barang' => 'Selimut Tebal',
+                'jumlah_barang' => '3',
+                'berat_gram' => '1200',
+                'ekspedisi' => 'JNE',
+                'no_resi' => 'RESI-ERR-01',
+                'metode_pengiriman' => 'dikirim_sendiri',
+                'shipping_quote_token' => 'expired-should-not-restore',
+                'recipient_phone_last5' => 'should-never-render-in-dom',
+            ]);
+            $bag = new ViewErrorBag();
+            $bag->put('default', new MessageBag([
+                'shipping_quote_token' => 'Estimasi ongkos kirim sudah kedaluwarsa. Silakan cek ongkir ulang.',
+            ]));
+            View::share('errors', $bag);
+        }
+
+        echo view('donatur.donasi-barang', compact(
+            'campaign',
+            'itemKategori',
+            'couriers',
+            'shippingEnabled',
+            'shippingSchemaReady',
+            'canCollectJneTrackingPhone',
+            'shippingLocationsUrl',
+            'shippingQuotesUrl'
+        ))->render();
+        exit(0);
+    }
+
+    if (in_array($scenario, ['campaign-form-create', 'campaign-form-edit-goods'], true)) {
+        $penerimaUser = (new User())->forceFill([
+            'id' => 9002,
+            'name' => 'Mitra Uji Sintetis',
+            'email' => 'mitra.sintetis@example.test',
+            'role' => 'penerima',
+            'status_verifikasi' => 'approved',
+        ]);
+        Auth::setUser($penerimaUser);
+
+        $kategoriList = collect([
+            (new Category())->forceFill(['id' => 1, 'nama' => 'Bencana Alam', 'slug' => 'bencana-alam']),
+            (new Category())->forceFill(['id' => 2, 'nama' => 'Pendidikan', 'slug' => 'pendidikan']),
+        ]);
+
+        $shippingEnabled = true;
+        $shippingSchemaReady = true;
+
+        if ($scenario === 'campaign-form-edit-goods') {
+            $campaign = (new Campaign())->forceFill([
+                'id' => 7201,
+                'user_id' => 9002,
+                'category_id' => 1,
+                'judul' => 'Campaign Barang Edit Sintetis',
+                'slug' => 'campaign-barang-edit-sintetis',
+                'deskripsi' => 'Deskripsi sintetis',
+                'tipe_bantuan' => 'barang',
+                'target_barang' => 50,
+                'satuan_barang' => 'paket',
+                'shipping_destination_id' => 68423,
+                'shipping_destination_label' => 'BANDUNG WETAN, BANDUNG, JAWA BARAT',
+                'urgensi' => 'biasa',
+                'tanggal_mulai' => '2026-12-01',
+                'tanggal_selesai' => '2026-12-30',
+                'status' => 'aktif',
+            ]);
+            $shippingLocationUrl = route('mitra.campaign.edit.shipping.locations', $campaign->id);
+        } else {
+            $campaign = null;
+            $shippingLocationUrl = route('mitra.campaign.shipping.locations');
+        }
+
+        echo view('penerima.campaign-form', compact(
+            'kategoriList',
+            'campaign',
+            'shippingEnabled',
+            'shippingSchemaReady',
+            'shippingLocationUrl'
+        ))->render();
         exit(0);
     }
 

@@ -25,6 +25,7 @@ use App\Http\Controllers\Donatur\SubscriptionManagementController;
 use App\Http\Controllers\HomeController;
 use App\Http\Controllers\MidtransWebhookController;
 use App\Http\Controllers\MidtransRecurringWebhookController;
+use App\Http\Controllers\ShippingQuotationController;
 use App\Http\Controllers\Penerima\CampaignController as PenerimaCampaignController;
 use App\Http\Controllers\Penerima\CampaignFormController;
 use App\Http\Controllers\Penerima\ChatController as PenerimaChatController;
@@ -102,6 +103,12 @@ Route::prefix('donatur')->middleware(['CekRole:donatur'])->name('donatur.')->gro
 
     Route::get('donasi/{campaign:slug}/barang', [DonasiBarangController::class, 'index'])->name('donasi.barang');
     Route::post('donasi/{campaign:slug}/barang', [DonasiBarangController::class, 'store']);
+    Route::get('donasi/{campaign:slug}/barang/shipping/locations', [ShippingQuotationController::class, 'donorLocations'])
+        ->middleware('throttle:shipping-locations')
+        ->name('donasi.barang.shipping.locations');
+    Route::post('donasi/{campaign:slug}/barang/shipping/quotes', [ShippingQuotationController::class, 'donorQuotes'])
+        ->middleware('throttle:shipping-quotes')
+        ->name('donasi.barang.shipping.quotes');
 
     Route::get('riwayat', [RiwayatController::class, 'index'])->name('riwayat');
 
@@ -129,6 +136,12 @@ Route::prefix('mitra')->middleware(['CekRole:penerima'])->name('mitra.')->group(
     Route::get('dashboard', [PenerimaDashboardController::class, 'index'])->name('dashboard');
 
     Route::get('campaign', [PenerimaCampaignController::class, 'index'])->name('campaign.index');
+    Route::get('campaign/shipping/locations', [ShippingQuotationController::class, 'recipientCreateLocations'])
+        ->middleware([CekMitraApproved::class, 'throttle:shipping-locations'])
+        ->name('campaign.shipping.locations');
+    Route::get('campaign/{campaign}/shipping/locations', [ShippingQuotationController::class, 'recipientEditLocations'])
+        ->middleware('throttle:shipping-locations')
+        ->name('campaign.edit.shipping.locations');
     Route::get('campaign/tambah', [CampaignFormController::class, 'index'])->middleware(CekMitraApproved::class)->name('campaign.create');
     Route::post('campaign', [CampaignFormController::class, 'store'])->middleware(CekMitraApproved::class)->name('campaign.store');
     Route::get('campaign/{campaign}/edit', [CampaignFormController::class, 'edit'])->name('campaign.edit');

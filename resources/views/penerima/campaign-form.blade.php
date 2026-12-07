@@ -102,6 +102,55 @@
                             value="{{ old('satuan_barang', $campaign->satuan_barang ?? '') }}">
                     </div>
                 </div>
+
+                <div id="campaignDestinationPickerRoot"
+                    data-locations-url="{{ $shippingLocationUrl ?? '' }}"
+                    data-shipping-enabled="{{ !empty($shippingEnabled) && !empty($shippingSchemaReady) ? '1' : '0' }}"
+                    data-saved-label="{{ isset($campaign) && !empty($campaign->shipping_destination_label) ? $campaign->shipping_destination_label : '' }}"
+                    class="border rounded p-3 mb-3 bg-light">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <label class="form-label fw-semibold mb-0" for="campaignDestinationSearchInput">
+                            Tujuan Pengiriman Campaign (Opsional)
+                        </label>
+                        @if (isset($campaign) && !empty($campaign->shipping_destination_label))
+                            <button type="button" id="clearCampaignDestinationBtn" class="btn btn-sm btn-outline-danger">
+                                Hapus Tujuan
+                            </button>
+                        @else
+                            <button type="button" id="clearCampaignDestinationBtn" class="btn btn-sm btn-outline-secondary">
+                                Bersihkan
+                            </button>
+                        @endif
+                    </div>
+
+                    <p class="small text-secondary mb-2">
+                        Pilih kota/kecamatan administratif penerima barang untuk keperluan estimasi ongkir donatur (bukan alamat jalan lengkap).
+                    </p>
+
+                    <div class="small fw-semibold mb-2" id="campaignDestinationSelectedLabel">
+                        @if (isset($campaign) && !empty($campaign->shipping_destination_label))
+                            Tujuan saat ini: {{ $campaign->shipping_destination_label }}
+                        @else
+                            Belum ada tujuan pengiriman dipilih.
+                        @endif
+                    </div>
+
+                    @if (empty($shippingEnabled) || empty($shippingSchemaReady))
+                        <div class="alert alert-secondary py-2 px-3 small mb-2">
+                            Pencarian tujuan pengiriman otomatis sedang nonaktif. Campaign barang tetap dapat disimpan tanpa tujuan pengiriman.
+                        </div>
+                    @endif
+
+                    <input type="text" id="campaignDestinationSearchInput" class="form-control form-control-sm"
+                        placeholder="Cari kota / kecamatan / kode pos tujuan (min. 2 karakter)"
+                        autocomplete="off"
+                        {{ !empty($shippingEnabled) && !empty($shippingSchemaReady) ? '' : 'disabled' }}>
+                    <input type="hidden" name="shipping_destination_token" id="campaignDestinationTokenInput" value="">
+                    <input type="hidden" name="clear_shipping_destination" id="clearShippingDestinationInput" value="0">
+                    <div id="campaignDestinationStatusBox" class="d-none mt-2" aria-live="polite"></div>
+                    <div id="campaignDestinationResults" class="list-group mt-1 d-none" role="listbox"
+                        aria-label="Hasil pencarian tujuan campaign"></div>
+                </div>
             </div>
 
             <div class="row">
@@ -125,12 +174,12 @@
                 <div class="col-md-4 mb-3">
                     <label class="form-label fw-semibold">Tanggal Mulai</label>
                     <input type="date" name="tanggal_mulai" class="form-control"
-                        value="{{ old('tanggal_mulai', $campaign->tanggal_mulai ?? '') }}" required>
+                        value="{{ old('tanggal_mulai', ($campaign ?? null)?->tanggal_mulai?->format('Y-m-d') ?? '') }}" required>
                 </div>
                 <div class="col-md-4 mb-3">
                     <label class="form-label fw-semibold">Tanggal Selesai</label>
                     <input type="date" name="tanggal_selesai" class="form-control"
-                        value="{{ old('tanggal_selesai', $campaign->tanggal_selesai ?? '') }}" required>
+                        value="{{ old('tanggal_selesai', ($campaign ?? null)?->tanggal_selesai?->format('Y-m-d') ?? '') }}" required>
                 </div>
             </div>
 
@@ -188,5 +237,6 @@
             );
         }
     </script>
+    <script src="{{ asset('js/donatur-shipping.js') }}"></script>
 
 @endsection
