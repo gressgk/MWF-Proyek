@@ -889,9 +889,11 @@ test('Group F: JNE without phone remains valid, J&T/SiCepat ignore phone, direct
     ])->assertRedirect(route('donatur.campaign.show', $fx['campaign']->slug));
 });
 
-test('Group F: invalid verification, query conflict, and unrelated validation errors never flash recipient_phone_last5', function () {
+test('Group F: sensitive shipping input is never flashed by automatic validation or explicit redirects', function () {
     config(['services.rajaongkir.tracking.enabled' => true]);
     $fx = createGoodsFixture();
+    Notification::fake();
+    Event::fake([DonationPaymentVerified::class]);
 
     // 1. Invalid phone values
     foreach (['123', '123456', '0123a', ['01234']] as $badPhone) {
@@ -928,6 +930,10 @@ test('Group F: invalid verification, query conflict, and unrelated validation er
     expect(session()->getOldInput('recipient_phone_last5'))->toBeNull();
 
     // 3. Automatic ValidationException (missing nama_barang) via bootstrap/app.php dontFlash
+    $beforeAutoDonations = Donation::count();
+    $beforeAutoShipments = Shipment::count();
+    $beforeAutoFiles = Storage::disk('public')->allFiles('donations/items');
+    $beforeAutoCampaign = $fx['campaign']->fresh();
     $autoValResp = $this->actingAs($fx['donatur'])->post(route('donatur.donasi.barang', $fx['campaign']->slug), [
         'item_category_id' => $fx['nonFood']->id,
         'jumlah_barang' => 1,
@@ -935,10 +941,23 @@ test('Group F: invalid verification, query conflict, and unrelated validation er
         'metode_pengiriman' => 'dikirim_sendiri',
         'ekspedisi' => 'JNE',
         'no_resi' => 'SYNTH-AUTOVAL-01',
-        'recipient_phone_last5' => '01234',
-    ]);
-    $autoValResp->assertSessionHasErrors('nama_barang');
-    expect(session()->getOldInput('recipient_phone_last5'))->toBeNull();
+        'recipient_phone_last5' => 'SYNTH-LAST5-AUTO-01',
+        'shipping_quote_token' => 'SYNTH-QUOTE-AUTO-01',
+        'origin_selection_token' => 'SYNTH-ORIGIN-AUTO-01',
+        'catatan' => 'ordinary validation input retained',
+    ])->assertSessionHasErrors('nama_barang')->assertStatus(302);
+    $autoOldInput = session()->get('_old_input', []);
+    expect(array_key_exists('recipient_phone_last5', $autoOldInput))->toBeFalse();
+    expect(array_key_exists('shipping_quote_token', $autoOldInput))->toBeFalse();
+    expect(array_key_exists('origin_selection_token', $autoOldInput))->toBeFalse();
+    expect($autoOldInput['catatan'] ?? null)->toBe('ordinary validation input retained');
+    expect(Donation::count())->toBe($beforeAutoDonations);
+    expect(Shipment::count())->toBe($beforeAutoShipments);
+    expect(Storage::disk('public')->allFiles('donations/items'))->toBe($beforeAutoFiles);
+    expect((int) $fx['campaign']->fresh()->terkumpul_barang)
+        ->toBe((int) $beforeAutoCampaign->terkumpul_barang);
+    expect((string) $fx['campaign']->fresh()->terkumpul_nominal)
+        ->toBe((string) $beforeAutoCampaign->terkumpul_nominal);
 
     // 4. Explicit controller redirect (makanan category)
     $makananResp = $this->actingAs($fx['donatur'])->post(route('donatur.donasi.barang', $fx['campaign']->slug), [
@@ -949,10 +968,21 @@ test('Group F: invalid verification, query conflict, and unrelated validation er
         'metode_pengiriman' => 'dikirim_sendiri',
         'ekspedisi' => 'JNE',
         'no_resi' => 'SYNTH-FOOD-01',
-        'recipient_phone_last5' => '01234',
+        'recipient_phone_last5' => 'SYNTH-LAST5-FOOD-01',
+        'shipping_quote_token' => 'SYNTH-QUOTE-FOOD-01',
+        'origin_selection_token' => 'SYNTH-ORIGIN-FOOD-01',
+        'catatan' => 'ordinary explicit-redirect input retained',
     ]);
     $makananResp->assertSessionHasErrors('item_category_id');
-    expect(session()->getOldInput('recipient_phone_last5'))->toBeNull();
+    $foodOldInput = session()->get('_old_input', []);
+    expect(array_key_exists('recipient_phone_last5', $foodOldInput))->toBeFalse();
+    expect(array_key_exists('shipping_quote_token', $foodOldInput))->toBeFalse();
+    expect(array_key_exists('origin_selection_token', $foodOldInput))->toBeFalse();
+    expect($foodOldInput['catatan'] ?? null)->toBe('ordinary explicit-redirect input retained');
+
+    Event::assertNotDispatched(DonationPaymentVerified::class);
+    Notification::assertNothingSent();
+    Http::assertNothingSent();
 });
 
 test('Group F: encryption failure rolls back Donation and Shipment atomically, deletes uploaded photo, and does not flash digits', function () {
@@ -986,4 +1016,202 @@ test('Group F: encryption failure rolls back Donation and Shipment atomically, d
     expect(Donation::count())->toBe($beforeDonations);
     expect(Shipment::count())->toBe($beforeShipments);
     expect(Storage::disk('public')->allFiles('donations/items'))->toBe([]);
+});
+
+test('goods quantity validation enforces the unsigned integer persistence boundary before side effects', function ($value, bool $hasValue, bool $accepted, bool $persist) {
+    $fx = createGoodsFixture();
+    Http::fake();
+    Notification::fake();
+    Event::fake([DonationPaymentVerified::class]);
+
+    $name = 'Boundary ' . ($value ?? 'missing') . '-' . Str::random(6);
+    $beforeDonations = Donation::count();
+    $beforeShipments = Shipment::count();
+    $beforeFiles = Storage::disk('public')->allFiles('donations/items');
+    $beforeCampaign = $fx['campaign']->fresh();
+    $payload = [
+        'nama_barang' => $name,
+        'item_category_id' => $fx['nonFood']->id,
+        'metode_pengiriman' => 'diantar_langsung',
+    ];
+    if ($hasValue) {
+        $payload['jumlah_barang'] = $value;
+    }
+    if ($persist || !$accepted) {
+        $payload['foto_barang'] = makeFakePhoto();
+    }
+
+    $response = $this->actingAs($fx['donatur'])->post(
+        route('donatur.donasi.barang', $fx['campaign']->slug),
+        $payload
+    );
+
+    if ($accepted && $persist) {
+        $response->assertRedirect(route('donatur.campaign.show', $fx['campaign']->slug))
+            ->assertSessionHasNoErrors();
+
+        $donation = Donation::query()
+            ->where('campaign_id', $fx['campaign']->id)
+            ->where('nama_barang', $name)
+            ->firstOrFail();
+
+        expect((string) $donation->jumlah_barang)->toBe($value);
+        expect($donation->status)->toBe('menunggu_konfirmasi');
+        expect($donation->Shipment()->exists())->toBeFalse();
+        expect((int) $fx['campaign']->fresh()->terkumpul_barang)
+            ->toBe((int) $beforeCampaign->terkumpul_barang);
+        expect((string) $fx['campaign']->fresh()->terkumpul_nominal)
+            ->toBe((string) $beforeCampaign->terkumpul_nominal);
+        expect(Donation::count())->toBe($beforeDonations + 1);
+    } elseif ($accepted) {
+        $response->assertSessionHasErrors('foto_barang');
+        expect(session('errors')->has('jumlah_barang'))->toBeFalse();
+        expect(Donation::count())->toBe($beforeDonations);
+        expect(Shipment::count())->toBe($beforeShipments);
+        expect(Storage::disk('public')->allFiles('donations/items'))->toBe($beforeFiles);
+        expect((int) $fx['campaign']->fresh()->terkumpul_barang)
+            ->toBe((int) $beforeCampaign->terkumpul_barang);
+        expect((string) $fx['campaign']->fresh()->terkumpul_nominal)
+            ->toBe((string) $beforeCampaign->terkumpul_nominal);
+    } else {
+        $response->assertSessionHasErrors('jumlah_barang');
+        expect(Donation::count())->toBe($beforeDonations);
+        expect(Shipment::count())->toBe($beforeShipments);
+        expect(Storage::disk('public')->allFiles('donations/items'))->toBe($beforeFiles);
+        expect((int) $fx['campaign']->fresh()->terkumpul_barang)
+            ->toBe((int) $beforeCampaign->terkumpul_barang);
+        expect((string) $fx['campaign']->fresh()->terkumpul_nominal)
+            ->toBe((string) $beforeCampaign->terkumpul_nominal);
+    }
+
+    Event::assertNotDispatched(DonationPaymentVerified::class);
+    Notification::assertNothingSent();
+    Http::assertNothingSent();
+})->with([
+    'one' => ['1', true, true, true],
+    'ordinary' => ['27', true, true, true],
+    'near maximum' => ['4294967294', true, true, false],
+    'maximum' => ['4294967295', true, true, false],
+    'above maximum' => ['4294967296', true, false, false],
+    'zero' => ['0', true, false, false],
+    'negative' => ['-1', true, false, false],
+    'fractional' => ['1.5', true, false, false],
+    'nonnumeric' => ['not-a-number', true, false, false],
+    'missing' => [null, false, false, false],
+]);
+
+test('excessive goods quantity validation never flashes sensitive shipping input or causes side effects', function () {
+    $fx = createGoodsFixture();
+    Http::fake();
+    Notification::fake();
+    Event::fake([DonationPaymentVerified::class]);
+
+    $beforeDonations = Donation::count();
+    $beforeShipments = Shipment::count();
+    $beforeFiles = Storage::disk('public')->allFiles('donations/items');
+    $beforeCampaign = $fx['campaign']->fresh();
+
+    $response = $this->actingAs($fx['donatur'])->post(
+        route('donatur.donasi.barang', $fx['campaign']->slug),
+        [
+            'nama_barang' => 'Quantity Rejected With Synthetic Tokens',
+            'item_category_id' => $fx['nonFood']->id,
+            'jumlah_barang' => '4294967296',
+            'foto_barang' => makeFakePhoto(),
+            'catatan' => 'ordinary quantity input retained',
+            'metode_pengiriman' => 'diantar_langsung',
+            'recipient_phone_last5' => 'SYNTH-LAST5-QUANTITY-01',
+            'shipping_quote_token' => 'SYNTH-QUOTE-QUANTITY-01',
+            'origin_selection_token' => 'SYNTH-ORIGIN-QUANTITY-01',
+        ]
+    );
+
+    $response->assertSessionHasErrors('jumlah_barang')->assertStatus(302);
+    $oldInput = session()->get('_old_input', []);
+    expect(array_key_exists('recipient_phone_last5', $oldInput))->toBeFalse();
+    expect(array_key_exists('shipping_quote_token', $oldInput))->toBeFalse();
+    expect(array_key_exists('origin_selection_token', $oldInput))->toBeFalse();
+    expect($oldInput['catatan'] ?? null)->toBe('ordinary quantity input retained');
+    expect(Donation::count())->toBe($beforeDonations);
+    expect(Shipment::count())->toBe($beforeShipments);
+    expect(Storage::disk('public')->allFiles('donations/items'))->toBe($beforeFiles);
+    expect((int) $fx['campaign']->fresh()->terkumpul_barang)
+        ->toBe((int) $beforeCampaign->terkumpul_barang);
+    expect((string) $fx['campaign']->fresh()->terkumpul_nominal)
+        ->toBe((string) $beforeCampaign->terkumpul_nominal);
+
+    Event::assertNotDispatched(DonationPaymentVerified::class);
+    Notification::assertNothingSent();
+    Http::assertNothingSent();
+});
+
+test('missing and soft-deleted item categories fail validation and preserve historical associations', function () {
+    $fx = createGoodsFixture();
+    $historicalDonation = Donation::create([
+        'campaign_id' => $fx['campaign']->id,
+        'user_id' => $fx['donatur']->id,
+        'jenis' => 'barang',
+        'item_category_id' => $fx['nonFood']->id,
+        'nama_barang' => 'Kategori Historis',
+        'jumlah_barang' => 1,
+        'satuan_barang' => 'pcs',
+        'status' => 'menunggu_konfirmasi',
+        'metode_pengiriman' => 'diantar_langsung',
+    ]);
+    $deletedCategoryId = (int) $fx['nonFood']->id;
+    $fx['nonFood']->delete();
+
+    Http::fake();
+    Notification::fake();
+    Event::fake([DonationPaymentVerified::class]);
+
+    $beforeDonations = Donation::count();
+    $beforeShipments = Shipment::count();
+    $beforeFiles = Storage::disk('public')->allFiles('donations/items');
+    $beforeCampaign = $fx['campaign']->fresh();
+    $payload = [
+        'nama_barang' => 'Kategori Ditolak',
+        'jumlah_barang' => 1,
+        'foto_barang' => makeFakePhoto(),
+        'metode_pengiriman' => 'diantar_langsung',
+        'catatan' => 'ordinary category input retained',
+        'recipient_phone_last5' => 'SYNTH-LAST5-CATEGORY-01',
+        'shipping_quote_token' => 'SYNTH-QUOTE-CATEGORY-01',
+        'origin_selection_token' => 'SYNTH-ORIGIN-CATEGORY-01',
+    ];
+
+    $missingCategoryId = (int) ItemCategory::withTrashed()->max('id') + 1;
+    foreach ([$deletedCategoryId, $missingCategoryId] as $categoryId) {
+        $response = $this->actingAs($fx['donatur'])->post(
+            route('donatur.donasi.barang', $fx['campaign']->slug),
+            $payload + ['item_category_id' => $categoryId]
+        );
+
+        $response->assertSessionHasErrors('item_category_id')
+            ->assertStatus(302);
+        $oldInput = session()->get('_old_input', []);
+        expect(array_key_exists('recipient_phone_last5', $oldInput))->toBeFalse();
+        expect(array_key_exists('shipping_quote_token', $oldInput))->toBeFalse();
+        expect(array_key_exists('origin_selection_token', $oldInput))->toBeFalse();
+        expect($oldInput['catatan'] ?? null)->toBe('ordinary category input retained');
+        expect(Donation::count())->toBe($beforeDonations);
+        expect(Shipment::count())->toBe($beforeShipments);
+        expect(Storage::disk('public')->allFiles('donations/items'))->toBe($beforeFiles);
+        expect((int) $fx['campaign']->fresh()->terkumpul_barang)
+            ->toBe((int) $beforeCampaign->terkumpul_barang);
+        expect((string) $fx['campaign']->fresh()->terkumpul_nominal)
+            ->toBe((string) $beforeCampaign->terkumpul_nominal);
+    }
+
+    $categoryPage = $this->actingAs($fx['donatur'])
+        ->get(route('donatur.donasi.barang', $fx['campaign']->slug))
+        ->assertOk();
+    expect($categoryPage->viewData('itemKategori')->pluck('id')->all())
+        ->not->toContain($deletedCategoryId);
+    expect((int) $historicalDonation->fresh()->item_category_id)->toBe($deletedCategoryId);
+    expect(ItemCategory::withTrashed()->findOrFail($deletedCategoryId)->trashed())->toBeTrue();
+
+    Event::assertNotDispatched(DonationPaymentVerified::class);
+    Notification::assertNothingSent();
+    Http::assertNothingSent();
 });

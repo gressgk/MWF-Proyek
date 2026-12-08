@@ -7,6 +7,7 @@ use App\Models\Campaign;
 use App\Models\Donation;
 use App\Models\ItemCategory;
 use App\Services\CourierMapper;
+use App\Services\GoodsReceiptService;
 use App\Services\ShipmentTrackingService;
 use App\Services\ShippingQuoteService;
 use App\Support\ExactShippingInput;
@@ -67,8 +68,16 @@ class DonasiBarangController extends Controller
 
         $validated = $request->validate([
             'nama_barang' => 'required|string|max:255',
-            'item_category_id' => 'required|exists:item_categories,id',
-            'jumlah_barang' => 'required|integer|min:1',
+            'item_category_id' => [
+                'required',
+                Rule::exists('item_categories', 'id')->whereNull('deleted_at'),
+            ],
+            'jumlah_barang' => [
+                'required',
+                'integer',
+                'min:1',
+                'max:' . GoodsReceiptService::MAX_UNSIGNED_INT,
+            ],
             'foto_barang' => 'required|image|mimes:jpg,jpeg,png,webp|max:2048',
             'catatan' => 'nullable|string',
             'is_anonim' => 'nullable|boolean',

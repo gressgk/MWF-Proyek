@@ -37,7 +37,11 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->convertEmptyStringsToNull(except: [$isMidtransWebhook]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->dontFlash(['recipient_phone_last5']);
+        $exceptions->dontFlash([
+            'recipient_phone_last5',
+            'shipping_quote_token',
+            'origin_selection_token',
+        ]);
 
         $exceptions->shouldRenderJsonWhen(
             fn(Request $request) => $request->is('api/*') || $request->expectsJson(),
