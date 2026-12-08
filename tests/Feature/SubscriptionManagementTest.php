@@ -6,6 +6,7 @@ use App\Models\Subscription;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Illuminate\Support\Carbon;
 
@@ -3169,5 +3170,48 @@ test('E5.5-C.1: cancelled terminal-state protection, offset-free canonical rejec
         expect($byId[$subLegacyCompat->subscription_id]['schedule']['display_wib'])->toBe('24 Desember 2026, 13:23:36 WIB');
     } finally {
         Carbon::setTestNow();
+    }
+});
+
+test('obsolete donation-keyed subscription endpoints are unavailable while modern routes retain their contracts', function () {
+    ['donatur' => $donatur, 'campaign' => $campaign, 'subscription' => $subscription] = createManagedSubscription();
+    $donation = Donation::create([
+        'campaign_id' => $campaign->id,
+        'user_id' => $donatur->id,
+        'jenis' => 'uang',
+        'nominal' => 50000,
+        'status' => 'terverifikasi',
+        'is_anonim' => false,
+        'order_id' => 'OBSOLETE-ROUTE-' . Str::random(8),
+    ]);
+
+    Http::fake();
+    $this->actingAs($donatur)
+        ->put('/donatur/settings/donasi-rutin/' . $donation->id . '/pause')
+        ->assertNotFound();
+    $this->actingAs($donatur)
+        ->delete('/donatur/settings/donasi-rutin/' . $donation->id)
+        ->assertNotFound();
+
+    expect($donation->fresh()->status)->toBe('terverifikasi');
+    expect($subscription->fresh()->status)->toBe('active');
+    expect($subscription->fresh()->management_state)->toBe('active');
+    Http::assertNothingSent();
+
+    $modernRoutes = [
+        'donatur.subscriptions.index' => ['GET', 'donatur/subscriptions', 'index'],
+        'donatur.subscriptions.pause' => ['POST', 'donatur/subscriptions/{subscription}/pause', 'pause'],
+        'donatur.subscriptions.resume' => ['POST', 'donatur/subscriptions/{subscription}/resume', 'resume'],
+        'donatur.subscriptions.cancel' => ['POST', 'donatur/subscriptions/{subscription}/cancel', 'cancel'],
+        'donatur.subscriptions.reconcile' => ['POST', 'donatur/subscriptions/{subscription}/reconcile', 'reconcile'],
+    ];
+
+    foreach ($modernRoutes as $name => [$method, $uri, $action]) {
+        $route = Route::getRoutes()->getByName($name);
+        expect($route)->not->toBeNull();
+        expect($route->methods())->toContain($method);
+        expect($route->uri())->toBe($uri);
+        expect($route->getActionName())
+            ->toBe(\App\Http\Controllers\Donatur\SubscriptionManagementController::class . '@' . $action);
     }
 });

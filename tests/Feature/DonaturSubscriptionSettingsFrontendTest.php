@@ -370,7 +370,6 @@ test('E5.3 F52.4: management API and settings page expose operation_in_progress 
     expect($byId[$expiredGuard->id]['operation_in_progress'])->toBeFalse();
 
     // 3. POST while guard is occupied returns HTTP 409 with operation_in_progress=true & conflict_reason=guard_occupied
-    Http::fake();
     $conflictRes = $this->actingAs($donatur)->postJson(route('donatur.subscriptions.pause', $activeGuarded->id));
     $conflictRes->assertStatus(409)->assertJson([
         'success' => false,
@@ -382,7 +381,6 @@ test('E5.3 F52.4: management API and settings page expose operation_in_progress 
     // 4. After guard releases, list reflects operation_in_progress=false and pause succeeds safely
     $activeGuarded->update(['operation_guard_owner' => null, 'operation_guard_at' => null]);
     $subId = $activeGuarded->subscription_id;
-    Http::swap(new \Illuminate\Http\Client\Factory());
     Http::preventStrayRequests();
     Http::fake([
         "https://api.sandbox.midtrans.com/v1/subscriptions/{$subId}" => Http::sequence()

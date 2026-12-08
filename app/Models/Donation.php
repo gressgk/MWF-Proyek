@@ -67,6 +67,8 @@ class Donation extends Model
     // accessor nama donatur, sembunyikan kalau anonim
     public function getNamaTampilAttribute()
     {
-        return $this->is_anonim ? 'Donatur Anonim' : $this->Donatur->name;
+        return $this->is_anonim
+            ? 'Donatur Anonim'
+            : ($this->Donatur?->name ?? 'Donatur tidak tersedia');
     }
 }

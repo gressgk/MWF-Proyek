@@ -127,8 +127,6 @@ Route::prefix('donatur')->middleware(['CekRole:donatur'])->name('donatur.')->gro
     Route::put('settings', [DonaturSettingsController::class, 'update']);
     Route::put('settings/password', [DonaturSettingsController::class, 'gantiPassword'])->name('settings.password');
     Route::put('settings/preferensi', [DonaturSettingsController::class, 'simpanPreferensi'])->name('settings.preferensi');
-    Route::put('settings/donasi-rutin/{donation}/pause', [DonaturSettingsController::class, 'pauseRutin']);
-    Route::delete('settings/donasi-rutin/{donation}', [DonaturSettingsController::class, 'batalkanRutin']);
 });
 
 // modul penerima (mitra)

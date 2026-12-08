@@ -156,3 +156,47 @@ test('campaign detail limits successful newest entries to six after filtering', 
     $campaignResponse = $response->viewData('campaign');
     expect($campaignResponse->Donations)->toHaveCount(6);
 });
+
+test('campaign detail keeps finalized donations from soft-deleted donors without exposing their names', function () {
+    [, $campaign] = createDonaturTerbaruCampaign();
+    $deletedDonor = User::factory()->donatur()->create(['name' => 'Nama Donatur Dihapus']);
+    $deletedAnonymousDonor = User::factory()->donatur()->create(['name' => 'Nama Anonim Dihapus']);
+
+    $moneyDonation = Donation::create([
+        'campaign_id' => $campaign->id,
+        'user_id' => $deletedDonor->id,
+        'jenis' => 'uang',
+        'nominal' => 25000,
+        'status' => 'terverifikasi',
+        'is_anonim' => false,
+        'order_id' => 'DELETED-DONOR-' . Str::random(8),
+    ]);
+    $goodsDonation = Donation::create([
+        'campaign_id' => $campaign->id,
+        'user_id' => $deletedAnonymousDonor->id,
+        'jenis' => 'barang',
+        'nama_barang' => 'Selimut Historis',
+        'jumlah_barang' => 2,
+        'satuan_barang' => 'pcs',
+        'status' => 'diterima',
+        'is_anonim' => true,
+    ]);
+
+    $deletedDonor->delete();
+    $deletedAnonymousDonor->delete();
+
+    expect($moneyDonation->fresh()->nama_tampil)->toBe('Donatur tidak tersedia');
+    expect($goodsDonation->fresh()->nama_tampil)->toBe('Donatur Anonim');
+
+    $response = $this->get(route('donatur.campaign.show', $campaign->slug));
+
+    $response->assertOk()
+        ->assertSeeText('Donatur tidak tersedia')
+        ->assertSeeText('Donatur Anonim')
+        ->assertSeeText('2 pcs Selimut Historis')
+        ->assertDontSee('Nama Donatur Dihapus')
+        ->assertDontSee('Nama Anonim Dihapus');
+
+    expect($response->viewData('campaign')->Donations->pluck('id')->all())
+        ->toContain($moneyDonation->id, $goodsDonation->id);
+});
